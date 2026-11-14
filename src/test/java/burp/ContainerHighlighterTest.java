@@ -3,6 +3,9 @@ package burp;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.HighlightColor;
+import burp.api.montoya.core.ToolType;
+import burp.api.montoya.http.handler.HttpResponseReceived;
+import burp.api.montoya.http.handler.ResponseReceivedAction;
 import burp.api.montoya.extension.Extension;
 import burp.api.montoya.http.Http;
 import burp.api.montoya.http.handler.HttpRequestToBeSent;
@@ -445,6 +448,65 @@ class ContainerHighlighterTest {
     }
 
     // ---- Helpers ----------------------------------------------------------------------------------
+
+    @Test void collectorSeesOnlyProxyTrafficAfterHeaderCleanupAndLeavesActionsUnchanged() throws Exception {
+        for (boolean paired : new boolean[]{false, true}) {
+            var highlighter = new ContainerHighlighter(false);
+            highlighter.setPairedCheck(() -> paired);
+            OrganizerCollector collector = mock(OrganizerCollector.class);
+            var field = ContainerHighlighter.class.getDeclaredField("collector");
+            field.setAccessible(true);
+            field.set(highlighter, collector);
+            HttpRequestToBeSent request = mock(HttpRequestToBeSent.class, RETURNS_DEEP_STUBS);
+            when(request.toolSource().isFromTool(ToolType.PROXY)).thenReturn(true);
+            when(request.messageId()).thenReturn(27);
+            stubHeaders(request, "red", null);
+            HttpRequest clean = mock(HttpRequest.class);
+            when(request.withRemovedHeader(COLOR_HEADER)).thenReturn(clean);
+            HttpRequest forwarded = paired ? request : clean;
+            Annotations requestNotes = request.annotations();
+            try (var actions = mockStatic(RequestToBeSentAction.class)) {
+                highlighter.handleHttpRequestToBeSent(request);
+                actions.verify(() -> RequestToBeSentAction.continueWith(forwarded));
+            }
+            verify(collector).observeRequest(27, forwarded, requestNotes);
+            HttpResponseReceived response = mock(HttpResponseReceived.class, RETURNS_DEEP_STUBS);
+            when(response.toolSource().isFromTool(ToolType.PROXY)).thenReturn(true);
+            when(response.messageId()).thenReturn(27);
+            when(response.initiatingRequest()).thenReturn(clean);
+            Annotations responseNotes = response.annotations();
+            try (var actions = mockStatic(ResponseReceivedAction.class)) {
+                highlighter.handleHttpResponseReceived(response);
+                actions.verify(() -> ResponseReceivedAction.continueWith(response));
+            }
+            verify(collector).observeResponse(27, clean, response, responseNotes);
+            clearInvocations(collector);
+            when(request.toolSource().isFromTool(ToolType.PROXY)).thenReturn(false);
+            when(response.toolSource().isFromTool(ToolType.PROXY)).thenReturn(false);
+            try (var requests = mockStatic(RequestToBeSentAction.class); var responses = mockStatic(ResponseReceivedAction.class)) {
+                highlighter.handleHttpRequestToBeSent(request);
+                highlighter.handleHttpResponseReceived(response);
+            }
+            verifyNoInteractions(collector);
+        }
+    }
+
+    @Test void collectorFailureCannotInterruptProxyContinuation() throws Exception {
+        var highlighter = new ContainerHighlighter(false);
+        highlighter.setPairedCheck(() -> true);
+        OrganizerCollector collector = mock(OrganizerCollector.class);
+        var field = ContainerHighlighter.class.getDeclaredField("collector");
+        field.setAccessible(true);
+        field.set(highlighter, collector);
+        HttpRequestToBeSent request = mock(HttpRequestToBeSent.class, RETURNS_DEEP_STUBS);
+        when(request.toolSource().isFromTool(ToolType.PROXY)).thenReturn(true);
+        doThrow(new IllegalStateException("secret")).when(collector).observeRequest(anyInt(), any(), any());
+        try (var actions = mockStatic(RequestToBeSentAction.class)) {
+            highlighter.handleHttpRequestToBeSent(request);
+            actions.verify(() -> RequestToBeSentAction.continueWith(request));
+        }
+        verify(collector).stop();
+    }
 
     private static ContainerHighlighter listening(String name, String color) {
         ContainerHighlighter highlighter = new ContainerHighlighter(false);

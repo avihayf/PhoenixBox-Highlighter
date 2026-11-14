@@ -24,6 +24,49 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class HighlighterShutdownTest {
+    @Test void organizerUnloadDoesNotWaitForHistoryOrSendsAndDropsQueuedCaptures() throws Exception {
+        for (boolean blockSend : new boolean[]{false, true}) {
+            MontoyaApi api = mock(MontoyaApi.class, RETURNS_DEEP_STUBS);
+            ContainerHighlighter highlighter = new ContainerHighlighter(false);
+            highlighter.initialize(api);
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+            var request = CollectorFixtures.query("/one/");
+            var second = CollectorFixtures.query("/two/");
+            var rows = java.util.List.of(OrganizerCollectorTest.history(request, 1), OrganizerCollectorTest.history(second, 2));
+            when(api.organizer().items()).thenReturn(java.util.List.of());
+            when(api.proxy().history()).thenAnswer(c -> {
+                if (!blockSend) { entered.countDown(); await(release); }
+                return rows;
+            });
+            java.util.concurrent.atomic.AtomicInteger sends = new java.util.concurrent.atomic.AtomicInteger();
+            var organizer = api.organizer();
+            doAnswer(c -> { sends.incrementAndGet(); entered.countDown(); await(release); return null; })
+                    .when(organizer).sendToOrganizer(any(burp.api.montoya.http.message.requests.HttpRequest.class));
+            OrganizerCollector collector = new OrganizerCollector(api.proxy(), api.organizer(),
+                    new CollectorSettings(api.persistence().extensionData()), worker, System::nanoTime, ignored -> {});
+            Field field = ContainerHighlighter.class.getDeclaredField("collector");
+            field.setAccessible(true);
+            field.set(highlighter, collector);
+            try {
+                collector.start(OrganizerCollectorTest.CONFIG);
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                collector.observeRequest(23, second, null);
+                var unload = org.mockito.ArgumentCaptor.forClass(ExtensionUnloadingHandler.class);
+                verify(api.extension()).registerUnloadingHandler(unload.capture());
+                // Burp's worker may need the EDT; unload must return before we release it.
+                javax.swing.SwingUtilities.invokeAndWait(() -> unload.getValue().extensionUnloaded());
+                assertEquals(OrganizerCollector.Phase.CLOSED, collector.snapshot().phase());
+                assertEquals(0, collector.snapshot().pending());
+            } finally {
+                release.countDown();
+                collector.close();
+                assertTrue(worker.awaitTermination(3, TimeUnit.SECONDS));
+            }
+            assertEquals(blockSend ? 1 : 0, sends.get());
+        }
+    }
     private static final Map<String, Object> BODY = Json.asObject(Json.parse(
             "{\"protocol\":1,\"preset\":{\"host\":\"127.0.0.1\",\"port\":8080},"
                     + "\"containers\":[{\"id\":\"a\",\"name\":\"Admin\"}]}"));

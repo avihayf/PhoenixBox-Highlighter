@@ -7,6 +7,7 @@ import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.HighlightColor;
+import burp.api.montoya.core.ToolType;
 import burp.api.montoya.http.handler.HttpHandler;
 import burp.api.montoya.http.handler.HttpRequestToBeSent;
 import burp.api.montoya.http.handler.HttpResponseReceived;
@@ -574,16 +575,35 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
      */
     @Override
     public RequestToBeSentAction handleHttpRequestToBeSent(HttpRequestToBeSent requestToBeSent) {
-        if (paired.getAsBoolean()) {
-            return RequestToBeSentAction.continueWith(requestToBeSent);
+        HttpRequest cleanRequest = paired.getAsBoolean() ? null : withManagedHeadersRemoved(requestToBeSent);
+        HttpRequest forwarded = cleanRequest == null ? requestToBeSent : cleanRequest;
+        OrganizerCollector target = collector;
+        if (target != null) {
+            try {
+                if (requestToBeSent.toolSource().isFromTool(ToolType.PROXY)) {
+                    target.observeRequest(requestToBeSent.messageId(), forwarded, requestToBeSent.annotations());
+                }
+            } catch (RuntimeException e) {
+                // Collection must never prevent traffic from proceeding through Burp.
+                target.stop();
+            }
         }
-
-        HttpRequest cleanRequest = withManagedHeadersRemoved(requestToBeSent);
-        return RequestToBeSentAction.continueWith(cleanRequest == null ? requestToBeSent : cleanRequest);
+        return RequestToBeSentAction.continueWith(forwarded);
     }
 
     @Override
     public ResponseReceivedAction handleHttpResponseReceived(HttpResponseReceived responseReceived) {
+        OrganizerCollector target = collector;
+        if (target != null) {
+            try {
+                if (responseReceived.toolSource().isFromTool(ToolType.PROXY)) {
+                    target.observeResponse(responseReceived.messageId(), responseReceived.initiatingRequest(),
+                            responseReceived, responseReceived.annotations());
+                }
+            } catch (RuntimeException e) {
+                target.stop();
+            }
+        }
         return ResponseReceivedAction.continueWith(responseReceived);
     }
 
