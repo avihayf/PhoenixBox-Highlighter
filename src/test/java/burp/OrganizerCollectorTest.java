@@ -266,6 +266,59 @@ class OrganizerCollectorTest {
         }
     }
 
+    @Test void hundredThousandHistoryRowsAreBatchedAndDeduplicated() {
+        try (Rig r = new Rig()) {
+            // Lightweight API doubles avoid retaining millions of Mockito invocation records.
+            var service = (burp.api.montoya.http.HttpService) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class[]{burp.api.montoya.http.HttpService.class},
+                    (p, m, args) -> switch (m.getName()) {
+                        case "host" -> "example.com";
+                        case "port" -> 443;
+                        case "secure" -> true;
+                        default -> throw new UnsupportedOperationException(m.getName());
+                    });
+            var empty = (burp.api.montoya.core.ByteArray) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class[]{burp.api.montoya.core.ByteArray.class},
+                    (p, m, args) -> switch (m.getName()) {
+                        case "length" -> 0;
+                        default -> throw new UnsupportedOperationException(m.getName());
+                    });
+            var request = (HttpRequest) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class[]{HttpRequest.class},
+                    (p, m, args) -> switch (m.getName()) {
+                        case "httpService" -> service;
+                        case "method" -> "GET";
+                        case "pathWithoutQuery" -> "/same/";
+                        case "parameters" -> List.of();
+                        case "headerValue" -> null;
+                        case "body" -> empty;
+                        case "toString" -> "scale fixture";
+                        default -> throw new UnsupportedOperationException(m.getName());
+                    });
+            var timestamp = ZonedDateTime.parse("2026-11-14T00:00:00Z");
+            var row = (ProxyHttpRequestResponse) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class[]{ProxyHttpRequestResponse.class},
+                    (p, m, args) -> switch (m.getName()) {
+                        case "finalRequest" -> request;
+                        case "id" -> 1;
+                        case "time" -> timestamp;
+                        case "hasResponse" -> false;
+                        case "annotations" -> null;
+                        default -> throw new UnsupportedOperationException(m.getName());
+                    });
+            r.history.addAll(java.util.Collections.nCopies(100_000, row));
+            r.collector.start(CONFIG);
+            r.worker.tasks.remove().run();
+            assertEquals(100, r.collector.snapshot().historyProcessed());
+            assertEquals(OrganizerCollector.Phase.SCANNING, r.collector.snapshot().phase());
+            assertEquals(1, r.worker.tasks.size());
+            r.worker.drain();
+            assertEquals(100_000, r.collector.snapshot().historyProcessed());
+            assertEquals(1, r.collector.snapshot().added());
+            assertEquals(99_999, r.collector.snapshot().duplicates());
+        }
+    }
+
     static OrganizerItem item(HttpRequest request) {
         OrganizerItem item = mock(OrganizerItem.class);
         when(item.request()).thenReturn(request);

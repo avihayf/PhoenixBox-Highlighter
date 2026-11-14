@@ -118,6 +118,55 @@ containers and reconnect both sockets. Send text and binary messages, then confi
 and echoes have the correct labels in WebSockets history. Check both `ws://` and `wss://`, preserve
 a note written in Intercept, and confirm that an unattributed connection remains uncolored.
 
+## Unique requests in Organizer
+
+Open **PhoenixBox > Organizer**, enter an exact host such as `example.com` or a wildcard such as
+`*.example.com`, then click **Enable collection**. Enabling immediately imports matching retained
+Proxy HTTP history and continues collecting new Proxy traffic. A wildcard includes subdomains at
+any depth; select **Include root domain** to include `example.com` too. An exact host does not match
+its subdomains. URLs, ports, paths, IP addresses, and a bare `*` are not valid targets.
+
+The collector keeps one captured example per request structure **across all containers**, checking
+existing Organizer items as well. It compares method, scheme, host, port, exact path, body format,
+and parameter names/locations. It ignores parameter values and ordering, cookies, authentication
+headers, and container names. For example:
+
+| Requests on the same host | Result |
+| --- | --- |
+| `/test/?param=one` and `/test/?param=two` | One entry |
+| `/test/?a=1&b=2` and `/test/?b=9&a=8` | One entry |
+| `/test/?a=1` and `/test/?a=1&b=2` | Two entries |
+| `/users/123` and `/users/456` | Two entries |
+| Same endpoint as Admin and User | One entry |
+
+Query strings, URL-encoded forms, and JSON support comparison by parameter structure. Nested JSON
+uses full field paths. JSON scalar values/types and array ordering/counts are ignored; fields found
+inside array objects remain significant. Multipart, XML, binary, encoded, malformed, deeply nested,
+or JSON bodies larger than 1 MiB use a conservative comparison of the original body bytes, so body
+value changes can produce additional entries for those formats. The **Opaque comparisons** counter
+shows when this fallback is used. Parameters such as `action=create` and `action=delete` also collapse
+when they use a supported format; value-sensitive exceptions are not included in this version.
+
+The first accepted capture wins. History is processed newest first; concurrent live traffic can
+arrive before its history counterpart. Original values, headers, cookies, and available responses
+are copied without issuing network requests. Live requests wait up to two seconds for a response,
+then can be copied request-only. Later responses do not update an existing Organizer entry. Paired
+copies retain annotations; request-only copies use Burp's request-only Organizer API.
+
+**Apply and rescan** changes the active target and scans history again. Editing the field alone does
+not change collection. **Stop collection** cancels pending collection and retains Organizer items;
+a copy already admitted to Burp may finish. Enabling again rescans traffic recorded while stopped.
+Settings belong to the current Burp project (memory-only in a temporary project). Collection is
+**off after every extension reload**. Pairing with PhoenixBox is not required.
+
+Progress and counters show history processed, added requests, duplicates, opaque comparisons,
+failures, and pending live captures. A full live queue or a Burp API failure stops collection visibly;
+enable again to recover requests still in Proxy history. Large history imports can add many entries
+immediately. Existing Organizer entries are never modified or deleted. Deleting a collected entry
+does not re-add it during that activation, but a later enable can restore it from history. Concurrent
+manual/other-extension writes can still race with collection because Burp provides no atomic
+deduplicating insertion. Repeater, Scanner, Intruder, and WebSocket messages are not collected.
+
 ## Sending to Repeater
 
 Right-click a request and choose **Extensions > PhoenixBox Highlighter > Send to Repeater
