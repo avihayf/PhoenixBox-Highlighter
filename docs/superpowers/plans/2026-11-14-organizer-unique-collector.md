@@ -193,6 +193,8 @@ Use a static import for `RequestFingerprint.from`. Also assert method/scheme/hos
 
 ## Completion criteria
 
+Implementation status (2026-11-14): Tasks 1–7 implemented and automatically verified; the checklists above retain the original execution instructions. Controlled real-Burp acceptance and real-history scale measurements remain pending. See [verification results](2026-11-14-organizer-unique-collector-verification.md) for evidence and final review follow-up.
+
 The implementation is ready for review when confirmed requirements are mapped to passing automated tests, the full Gradle build passes, API/runtime limits are documented, and real Burp acceptance is either recorded with evidence or clearly identified as outstanding. Planning alone does not satisfy those implementation checks. No push, PR creation, release, or merge is included in this plan.
 
 ## Plan self-review

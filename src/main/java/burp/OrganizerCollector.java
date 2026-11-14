@@ -55,7 +55,7 @@ final class OrganizerCollector implements AutoCloseable {
         final Set<RequestFingerprint> seen = new HashSet<>();
         // Accessed only while holding admission; worker-owned fields below need no shared lock.
         final Map<Integer, Pending> pending = new LinkedHashMap<>();
-        int processing;
+        Integer processingId;
         List<ProxyHttpRequestResponse> history = List.of();
         int position;
         long total = -1, added, duplicates, opaque, failures;
@@ -136,7 +136,8 @@ final class OrganizerCollector implements AutoCloseable {
         synchronized (admission) {
             if (!current(run)) return;
             Pending previous = run.pending.get(messageId);
-            if (previous == null && run.pending.size() + run.processing >= MAX_PENDING) {
+            if (previous == null && !Integer.valueOf(messageId).equals(run.processingId)
+                    && outstanding(run) >= MAX_PENDING) {
                 run.pending.clear();
                 active = null;
                 changePhase(Phase.ERROR, "Collection queue is full. Enable again to rescan retained Proxy history.");
@@ -177,21 +178,27 @@ final class OrganizerCollector implements AutoCloseable {
             Capture capture = null;
             synchronized (admission) {
                 if (!current(run)) return;
-                var iterator = run.pending.values().iterator();
+                var iterator = run.pending.entrySet().iterator();
                 while (iterator.hasNext()) {
-                    Pending next = iterator.next();
+                    var entry = iterator.next();
+                    Pending next = entry.getValue();
                     if (ready(next)) {
                         capture = next.capture();
                         iterator.remove();
-                        run.processing++;
+                        run.processingId = entry.getKey();
                         break;
                     }
                 }
             }
             if (capture == null) return;
             try { copy(run, capture); }
-            finally { synchronized (admission) { run.processing--; } }
+            finally { synchronized (admission) { run.processingId = null; } }
         }
+    }
+
+    /** Called under admission. A response to the active copy shares its existing slot. */
+    private int outstanding(Run run) {
+        return run.pending.size() + (run.processingId != null && !run.pending.containsKey(run.processingId) ? 1 : 0);
     }
 
     private boolean current(Run run) { return active == run; }
@@ -321,7 +328,7 @@ final class OrganizerCollector implements AutoCloseable {
         synchronized (admission) {
             if (!current(run)) return;
             snapshot = new Snapshot(run.phase, run.config, run.generation, run.position, run.total,
-                    run.added, run.duplicates, run.opaque, run.failures, run.pending.size() + run.processing, message);
+                    run.added, run.duplicates, run.opaque, run.failures, outstanding(run), message);
         }
     }
 

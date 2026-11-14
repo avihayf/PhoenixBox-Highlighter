@@ -46,7 +46,7 @@ record RequestFingerprint(String method, boolean secure, String host, int port, 
                 } else if (!encoded && length <= MAX_JSON_BYTES &&
                         (media.equals("application/json") || media.startsWith("application/") && media.endsWith("+json"))) {
                     try {
-                        walk(Json.parse(request.bodyToString()), List.of(), fields);
+                        walk(Json.parseStrict(request.bodyToString()), List.of(), fields);
                     } catch (IllegalArgumentException e) {
                         opaque = digest(request);
                     }

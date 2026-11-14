@@ -22,6 +22,33 @@ import static org.mockito.Mockito.*;
 class OrganizerCollectorTest {
     static final CollectorSettings.Config CONFIG = new CollectorSettings.Config("example.com", false);
 
+    @Test void matchingResponseDuringCopyAtCapacityReusesItsReservation() {
+        try (Rig r = new Rig(); var factories = mockStatic(HttpRequestResponse.class)) {
+            r.start();
+            HttpRequest initial = query("/initial/");
+            HttpRequest changed = query("/final/");
+            HttpResponse response = mock(HttpResponse.class);
+            HttpRequestResponse pair = mock(HttpRequestResponse.class);
+            when(pair.request()).thenReturn(changed);
+            factories.when(() -> HttpRequestResponse.httpRequestResponse(changed, response, null)).thenReturn(pair);
+            r.collector.observeRequest(0, initial, null);
+            r.clock.set(TimeUnit.SECONDS.toNanos(1));
+            for (int i = 1; i < OrganizerCollector.MAX_PENDING; i++)
+                r.collector.observeRequest(i, initial, null);
+            doAnswer(invocation -> {
+                r.collector.observeResponse(0, changed, response, null);
+                assertEquals(OrganizerCollector.Phase.COLLECTING, r.collector.snapshot().phase());
+                return null;
+            }).when(r.organizer).sendToOrganizer(initial);
+            r.clock.set(TimeUnit.SECONDS.toNanos(2));
+            r.worker.pulse();
+            assertEquals(OrganizerCollector.Phase.COLLECTING, r.collector.snapshot().phase());
+            verify(r.organizer).sendToOrganizer(initial);
+            verify(r.organizer).sendToOrganizer(pair);
+            assertEquals(OrganizerCollector.MAX_PENDING - 1, r.collector.snapshot().pending());
+        }
+    }
+
     @Test void historyImportsUniqueStructuresAndPreservesCapture() {
         try (Rig r = new Rig()) {
             HttpRequest a = query("/test/", "param", "1");

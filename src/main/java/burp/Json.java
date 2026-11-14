@@ -20,20 +20,33 @@ final class Json {
 
     /** Nesting deeper than this is rejected: the control protocol is flat and the input untrusted. */
     private static final int MAX_DEPTH = 32;
+    private static final java.util.regex.Pattern JSON_NUMBER = java.util.regex.Pattern.compile(
+            "-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?");
 
     private final String text;
+    private final boolean strict;
     private int pos;
 
-    private Json(String text) {
+    private Json(String text, boolean strict) {
         this.text = text;
+        this.strict = strict;
     }
 
     static Object parse(String text) {
+        return parse(text, false);
+    }
+
+    /** Strict grammar and unique object names for conservative request fingerprinting. */
+    static Object parseStrict(String text) {
+        return parse(text, true);
+    }
+
+    private static Object parse(String text, boolean strict) {
         if (text == null) {
             throw new IllegalArgumentException("no JSON");
         }
 
-        Json parser = new Json(text);
+        Json parser = new Json(text, strict);
         parser.skipWhitespace();
         Object value = parser.readValue(0);
         parser.skipWhitespace();
@@ -110,6 +123,7 @@ final class Json {
                 throw error("expected a key");
             }
             String key = readString();
+            if (strict && result.containsKey(key)) throw error("duplicate object key");
             skipWhitespace();
             expect(':');
             skipWhitespace();
@@ -187,6 +201,12 @@ final class Json {
                     if (pos + 4 > text.length()) {
                         throw error("short unicode escape");
                     }
+                    if (strict) {
+                        for (int i = pos; i < pos + 4; i++) {
+                            if ("0123456789abcdefABCDEF".indexOf(text.charAt(i)) < 0)
+                                throw error("bad unicode escape");
+                        }
+                    }
                     try {
                         out.append((char) Integer.parseInt(text.substring(pos, pos + 4), 16));
                     } catch (NumberFormatException e) {
@@ -210,6 +230,7 @@ final class Json {
         }
 
         String number = text.substring(start, pos);
+        if (strict && !JSON_NUMBER.matcher(number).matches()) throw error("bad number");
         try {
             if (number.contains(".") || number.contains("e") || number.contains("E")) {
                 return Double.parseDouble(number);
@@ -239,7 +260,8 @@ final class Json {
     }
 
     private void skipWhitespace() {
-        while (pos < text.length() && Character.isWhitespace(text.charAt(pos))) {
+        while (pos < text.length() && (strict ? " \t\r\n".indexOf(text.charAt(pos)) >= 0
+                : Character.isWhitespace(text.charAt(pos)))) {
             pos++;
         }
     }

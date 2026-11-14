@@ -5,12 +5,33 @@ import burp.api.montoya.http.message.requests.HttpRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import static burp.CollectorFixtures.*;
 import static burp.RequestFingerprint.from;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RequestFingerprintTest {
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"a\":{\"x\":1},\"a\":0}", "{\"a\":null,\"a\":0}",
+            "{\"a\":0,\"\\u0061\":1}", "{\"outer\":{\"a\":[],\"a\":0}}"})
+    void duplicateJsonNamesUseOpaqueComparison(String raw) {
+        assertTrue(from(json(raw)).opaqueBody());
+        assertNotEquals(from(json(raw)), from(json("{\"a\":0}")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"a\":01}", "{\"a\":1.}", "{\"a\":-.1}", "{\"a\":-01}",
+            "{\"a\":\u000b1}", "{\"a\":1}\u2003", "{\"a\":\"\\u+041\"}"})
+    void malformedJsonGrammarUsesOpaqueComparison(String raw) {
+        assertTrue(from(json(raw)).opaqueBody());
+        assertNotEquals(from(json(raw)), from(json("{\"a\":1}")));
+    }
+
+    @Test void strictJsonStillAcceptsValidNumbersWhitespaceAndRepeatedNamesInDifferentObjects() {
+        assertFalse(from(json(" \t\r\n{\"a\":-0.1e+2,\"b\":[{\"id\":1},{\"id\":2}]} ")).opaqueBody());
+    }
+
     @Test void queryValuesOrderingAndRepeatedNamesAreIgnored() {
         assertEquals(from(query("/test/", "param", "value")), from(query("/test/", "param", "value1")));
         assertEquals(from(query("/test/", "a", "1", "b", "2")), from(query("/test/", "b", "9", "a", "8")));

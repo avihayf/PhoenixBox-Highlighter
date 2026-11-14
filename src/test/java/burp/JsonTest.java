@@ -13,6 +13,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class JsonTest {
 
     @Test
+    void existingParserConsumersRetainTheirCompatibility() {
+        assertEquals(Map.of("a", 0L), Json.parse("{\"a\":{\"x\":1},\"a\":0}"));
+        assertEquals(Map.of("a", 1L), Json.parse("{\"a\":01}"));
+    }
+
+    @Test
     void readsEveryValueType() {
         Map<String, Object> root = Json.asObject(Json.parse(
                 "{\"s\":\"a\\\"b\\u00e9\",\"n\":-12,\"d\":1.5,\"t\":true,\"f\":false,\"z\":null,\"a\":[1,[]],\"o\":{}}"));

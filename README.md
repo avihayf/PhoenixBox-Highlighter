@@ -141,7 +141,9 @@ headers, and container names. For example:
 
 Query strings, URL-encoded forms, and JSON support comparison by parameter structure. Nested JSON
 uses full field paths. JSON scalar values/types and array ordering/counts are ignored; fields found
-inside array objects remain significant. Multipart, XML, binary, encoded, malformed, deeply nested,
+inside array objects remain significant. Ambiguous JSON with duplicate object keys uses byte-based
+comparison, so earlier nested fields cannot disappear through last-key-wins parsing.
+Multipart, XML, binary, encoded, malformed, deeply nested,
 or JSON bodies larger than 1 MiB use a conservative comparison of the original body bytes, so body
 value changes can produce additional entries for those formats. The **Opaque comparisons** counter
 shows when this fallback is used. Parameters such as `action=create` and `action=delete` also collapse
