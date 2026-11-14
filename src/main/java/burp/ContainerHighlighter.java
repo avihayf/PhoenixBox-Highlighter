@@ -26,6 +26,8 @@ import burp.api.montoya.ui.contextmenu.ContextMenuItemsProvider;
 import burp.api.montoya.ui.contextmenu.MessageEditorHttpRequestResponse;
 
 import javax.swing.JMenuItem;
+import javax.swing.JLabel;
+import javax.swing.JTabbedPane;
 import javax.swing.SwingUtilities;
 import java.awt.Component;
 import java.io.IOException;
@@ -132,6 +134,9 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
         return thread;
     });
     private volatile HighlighterTab tab;
+    private volatile OrganizerCollector collector;
+    private volatile OrganizerCollectorPanel collectorPanel;
+    private volatile JTabbedPane suiteTabs;
     private final AtomicBoolean shuttingDown = new AtomicBoolean();
 
     public ContainerHighlighter() {
@@ -171,11 +176,18 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
             Runnable start = () -> {
                 synchronized (startupLock) {
                     if (shuttingDown.get()) return;
+                    startCollectorService(api);
+                    if (shuttingDown.get()) return;
+                    SwingUtilities.invokeLater(() -> installSuiteTab(api));
                     try {
                         startListenerService(api);
                     } catch (RuntimeException e) {
                         // Legacy colouring/stripping still works if pairing cannot start.
                         api.logging().logToError(title + ": could not start the PhoenixBox connection: " + e);
+                        SwingUtilities.invokeLater(() -> {
+                            if (!shuttingDown.get() && suiteTabs != null)
+                                suiteTabs.setComponentAt(0, new JLabel("PhoenixBox connection unavailable. See extension errors."));
+                        });
                     }
                 }
             };
@@ -202,6 +214,40 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
 
     private volatile String controlHost = ListenerAddress.LOOPBACK;
     private volatile int controlPort = -1;
+
+    private void startCollectorService(MontoyaApi api) {
+        ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "phoenixbox-organizer");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            OrganizerCollector created = new OrganizerCollector(api.proxy(), api.organizer(),
+                    new CollectorSettings(api.persistence().extensionData()), worker,
+                    System::nanoTime, api.logging()::logToError);
+            collector = created;
+            if (shuttingDown.get()) created.close();
+        } catch (RuntimeException e) {
+            worker.shutdown();
+            api.logging().logToError("PhoenixBox Organizer: could not initialize collector (" + e.getClass().getSimpleName() + ").");
+        }
+    }
+
+    /** Runs on the EDT before the connection service's panel is attached. */
+    private void installSuiteTab(MontoyaApi api) {
+        if (shuttingDown.get()) return;
+        JTabbedPane tabs = new JTabbedPane();
+        tabs.addTab("Connection", new JLabel("Starting PhoenixBox connection…"));
+        if (collector != null) {
+            collectorPanel = new OrganizerCollectorPanel(collector);
+            tabs.addTab("Organizer", collectorPanel);
+        } else {
+            tabs.addTab("Organizer", new JLabel("Collector unavailable. See extension errors."));
+        }
+        suiteTabs = tabs;
+        api.userInterface().applyThemeToComponent(tabs);
+        api.userInterface().registerSuiteTab("PhoenixBox", tabs);
+    }
 
     private void startListenerService(MontoyaApi api) {
         ListenerManager.Store projectStore = new ListenerManager.Store() {
@@ -277,6 +323,8 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
             }
         }, 5, 5, TimeUnit.SECONDS);
 
+        SwingUtilities.invokeLater(() -> {
+        if (shuttingDown.get()) return;
         HighlighterTab panel = new HighlighterTab(
                 () -> controlPort < 0
                         ? "(control server not running)"
@@ -299,8 +347,9 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
                 sync, pairing);
         pairing.setPrompt(panel::promptForPairing);
         api.userInterface().applyThemeToComponent(panel);
-        api.userInterface().registerSuiteTab("PhoenixBox", panel);
+        if (suiteTabs != null) suiteTabs.setComponentAt(0, panel);
         tab = panel;
+        });
     }
 
     /** Stop admission now; release after any in-flight sync, without waiting on Burp's UI thread. */
@@ -308,6 +357,14 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
         if (!shuttingDown.compareAndSet(false, true)) {
             return;
         }
+        OrganizerCollector currentCollector = collector;
+        if (currentCollector != null) currentCollector.close();
+        SwingUtilities.invokeLater(() -> {
+            OrganizerCollectorPanel panel = collectorPanel;
+            if (panel != null) panel.stop();
+            HighlighterTab connection = tab;
+            if (connection != null) connection.stop();
+        });
         webSockets.stop();
         SyncService service = syncService;
         if (service != null) {
@@ -328,7 +385,9 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
                 ControlServer currentServer = controlServer;
                 if (currentServer != null) currentServer.stop();
                 HighlighterTab panel = tab;
-                if (panel != null) panel.stop();
+                if (panel != null) SwingUtilities.invokeLater(panel::stop);
+                OrganizerCollector lateCollector = collector;
+                if (lateCollector != null) lateCollector.close();
                 try {
                     // releaseNow holds the sync lock through final cleanup.
                     if (active != null) {
