@@ -14,6 +14,7 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.TimeUnit;
 import static burp.CollectorFixtures.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -108,6 +109,161 @@ class OrganizerCollectorTest {
         when(row.finalRequest()).thenReturn(request);
         when(row.request()).thenReturn(request);
         return row;
+    }
+
+    @Test void historyAndLiveOverlapSendsOnce() {
+        try (Rig r = new Rig()) {
+            HttpRequest request = query("/same/");
+            r.history.add(history(request, 1));
+            r.collector.start(CONFIG);
+            r.collector.observeRequest(55, request, null);
+            r.worker.drain();
+            r.clock.set(TimeUnit.SECONDS.toNanos(3));
+            r.worker.pulse();
+            assertEquals(List.of(request), r.sent);
+        }
+    }
+
+    @Test void responseWithinGraceUsesPairAndReleasesItsReservation() {
+        try (Rig r = new Rig(); var factories = mockStatic(HttpRequestResponse.class)) {
+            r.start();
+            HttpRequest request = query("/live/");
+            HttpResponse response = mock(HttpResponse.class);
+            Annotations notes = mock(Annotations.class);
+            HttpRequestResponse pair = mock(HttpRequestResponse.class);
+            when(pair.request()).thenReturn(request);
+            factories.when(() -> HttpRequestResponse.httpRequestResponse(request, response, notes)).thenReturn(pair);
+            r.collector.observeRequest(1, request, notes);
+            r.clock.set(TimeUnit.MILLISECONDS.toNanos(1999));
+            r.worker.pulse();
+            assertTrue(r.sent.isEmpty());
+            r.collector.observeResponse(1, request, response, notes);
+            r.worker.pulse();
+            verify(r.organizer).sendToOrganizer(pair);
+            assertEquals(0, r.collector.snapshot().pending());
+            assertEquals(0, r.collector.snapshot().duplicates());
+        }
+    }
+
+    @Test void missingResponseFallsBackOnceAndLateChangedStructureIsDistinct() {
+        try (Rig r = new Rig(); var factories = mockStatic(HttpRequestResponse.class)) {
+            r.start();
+            HttpRequest request = query("/live/");
+            r.collector.observeRequest(1, request, null);
+            r.clock.set(TimeUnit.MILLISECONDS.toNanos(2000));
+            r.worker.pulse();
+            r.collector.observeResponse(1, request, mock(HttpResponse.class), null);
+            r.worker.pulse();
+            assertEquals(List.of(request), r.sent);
+            HttpRequest changed = query("/live/", "new", "value");
+            HttpResponse response = mock(HttpResponse.class);
+            HttpRequestResponse pair = mock(HttpRequestResponse.class);
+            when(pair.request()).thenReturn(changed);
+            factories.when(() -> HttpRequestResponse.httpRequestResponse(changed, response, null)).thenReturn(pair);
+            r.collector.observeResponse(2, changed, response, null);
+            r.worker.pulse();
+            assertEquals(List.of(request, changed), r.sent);
+        }
+    }
+
+    @Test void invalidApplyKeepsActivationWhileValidApplyDropsOldWork() {
+        try (Rig r = new Rig()) {
+            r.start();
+            long generation = r.collector.snapshot().generation();
+            assertThrows(IllegalArgumentException.class, () -> r.collector.start(new CollectorSettings.Config("*", false)));
+            assertEquals(generation, r.collector.snapshot().generation());
+            r.collector.observeRequest(1, query("/old/"), null);
+            r.collector.start(new CollectorSettings.Config("other.com", false));
+            r.clock.set(TimeUnit.SECONDS.toNanos(3));
+            r.worker.drain();
+            r.worker.pulse();
+            assertTrue(r.sent.isEmpty());
+            r.collector.close();
+            assertThrows(IllegalStateException.class, () -> r.collector.start(CONFIG));
+        }
+    }
+
+    @Test void stopDuringHistoryAndIndexReadsPreventsSubsequentWrites() {
+        for (boolean index : new boolean[]{true, false}) {
+            try (Rig r = new Rig()) {
+                var row = history(query("/"), 1);
+                if (index) when(r.organizer.items()).thenAnswer(c -> { r.collector.stop(); return List.of(); });
+                else when(r.proxy.history()).thenAnswer(c -> { r.collector.stop(); return List.of(row); });
+                r.start();
+                assertTrue(r.sent.isEmpty());
+                assertEquals(OrganizerCollector.Phase.DISABLED, r.collector.snapshot().phase());
+            }
+        }
+    }
+
+    @Test void stopDuringSendAllowsOnlyAdmittedCopyToFinish() {
+        try (Rig r = new Rig()) {
+            r.history.addAll(List.of(history(query("/a"), 1), history(query("/b"), 2)));
+            doAnswer(c -> { r.collector.stop(); r.sent(c.getArgument(0)); return null; })
+                    .when(r.organizer).sendToOrganizer(any(HttpRequest.class));
+            r.start();
+            assertEquals(1, r.sent.size());
+            assertEquals(1, r.collector.snapshot().added());
+            assertEquals(OrganizerCollector.Phase.DISABLED, r.collector.snapshot().phase());
+        }
+    }
+
+    @Test void admissionOverflowStopsVisiblyWithoutQueuingThousandsOfTasks() {
+        try (Rig r = new Rig()) {
+            r.collector.start(CONFIG);
+            HttpRequest request = query("/pending/");
+            for (int i = 0; i < 2049; i++) r.collector.observeRequest(i, request, null);
+            assertEquals(OrganizerCollector.Phase.ERROR, r.collector.snapshot().phase());
+            assertEquals(0, r.collector.snapshot().pending());
+            assertTrue(r.worker.tasks.size() < 10);
+            r.worker.drain();
+            assertTrue(r.sent.isEmpty());
+            assertFalse(r.errors.isEmpty());
+        }
+    }
+
+    @Test void uncertainSendFailureIsNotRetriedUntilOrganizerIsReseeded() {
+        try (Rig r = new Rig()) {
+            HttpRequest request = query("/secret/", "password", "secret");
+            r.history.add(history(request, 1));
+            doAnswer(c -> { r.sent(c.getArgument(0)); throw new IllegalStateException("secret"); })
+                    .when(r.organizer).sendToOrganizer(any(HttpRequest.class));
+            r.start();
+            assertEquals(OrganizerCollector.Phase.ERROR, r.collector.snapshot().phase());
+            assertFalse(r.errors.toString().contains("secret"));
+            r.start();
+            assertEquals(1, r.sent.size());
+            assertEquals(OrganizerCollector.Phase.COLLECTING, r.collector.snapshot().phase());
+        }
+    }
+
+    @Test void seedHistoryAndPersistenceFailuresAreVisible() {
+        for (int stage = 0; stage < 3; stage++) {
+            try (Rig r = new Rig()) {
+                if (stage == 0) when(r.organizer.items()).thenThrow(new IllegalStateException("secret"));
+                if (stage == 1) when(r.proxy.history()).thenThrow(new IllegalStateException("secret"));
+                if (stage == 2) doThrow(new IllegalStateException("secret")).when(r.project).setString(anyString(), anyString());
+                r.start();
+                assertEquals(OrganizerCollector.Phase.ERROR, r.collector.snapshot().phase());
+                assertTrue(r.sent.isEmpty());
+                assertFalse(r.errors.toString().contains("secret"));
+            }
+        }
+    }
+
+    @Test void manualOrganizerAdditionAtNextBatchIsRespected() {
+        try (Rig r = new Rig()) {
+            var recent = history(query("/recent/"), 2);
+            HttpRequest old = query("/old/");
+            r.history.add(history(old, 1));
+            for (int i = 0; i < 100; i++) r.history.add(recent);
+            r.collector.start(CONFIG);
+            r.worker.tasks.remove().run();
+            r.existing.add(item(old));
+            r.worker.drain();
+            assertEquals(1, r.sent.size());
+            assertEquals(101, r.collector.snapshot().historyProcessed());
+        }
     }
 
     static OrganizerItem item(HttpRequest request) {

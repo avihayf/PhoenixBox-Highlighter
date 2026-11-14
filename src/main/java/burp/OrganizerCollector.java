@@ -11,20 +11,28 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /** One worker owns comparison and writes; the admission lock never spans a Burp call. */
 final class OrganizerCollector implements AutoCloseable {
     static final int HISTORY_BATCH_SIZE = 100;
+    static final int MAX_PENDING = 2048;
+    static final int RESPONSE_GRACE_MILLIS = 2000;
+    static final int TICK_MILLIS = 100;
     enum Phase { DISABLED, INDEXING, SCANNING, COLLECTING, STOPPING, ERROR, CLOSED }
     record Snapshot(Phase phase, CollectorSettings.Config config, long generation,
                     long historyProcessed, long historyTotal, long added, long duplicates,
                     long opaqueComparisons, long failures, int pending, String message) { }
     private record Capture(HttpRequest request, HttpResponse response, Annotations annotations) { }
+    private record Pending(Capture capture, long deadline) { }
 
     private final Proxy proxy;
     private final Organizer organizer;
@@ -32,6 +40,7 @@ final class OrganizerCollector implements AutoCloseable {
     private final ScheduledExecutorService worker;
     private final LongSupplier nanoTime;
     private final Consumer<String> errorLog;
+    private final ScheduledFuture<?> ticker;
     private final Object admission = new Object();
     private volatile Run active;
     private volatile Snapshot snapshot;
@@ -44,6 +53,9 @@ final class OrganizerCollector implements AutoCloseable {
         final CollectorSettings.Config config;
         final DomainScope scope;
         final Set<RequestFingerprint> seen = new HashSet<>();
+        // Accessed only while holding admission; worker-owned fields below need no shared lock.
+        final Map<Integer, Pending> pending = new LinkedHashMap<>();
+        int processing;
         List<ProxyHttpRequestResponse> history = List.of();
         int position;
         long total = -1, added, duplicates, opaque, failures;
@@ -64,6 +76,7 @@ final class OrganizerCollector implements AutoCloseable {
         this.nanoTime = nanoTime;
         this.errorLog = errorLog;
         snapshot = new Snapshot(Phase.DISABLED, settings.load(), 0, 0, 0, 0, 0, 0, 0, 0, "Collection is off.");
+        ticker = worker.scheduleWithFixedDelay(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
     }
 
     Snapshot snapshot() { return snapshot; }
@@ -73,6 +86,7 @@ final class OrganizerCollector implements AutoCloseable {
         Run run;
         synchronized (admission) {
             if (closed) throw new IllegalStateException("Collector is closed.");
+            if (active != null) active.pending.clear();
             run = new Run(++generation, canonical);
             active = run;
             publish(run, "Reading Organizer and Proxy history…");
@@ -83,6 +97,7 @@ final class OrganizerCollector implements AutoCloseable {
     void stop() {
         synchronized (admission) {
             if (closed) return;
+            if (active != null) active.pending.clear();
             active = null;
             ++generation;
             changePhase(sending ? Phase.STOPPING : Phase.DISABLED,
@@ -94,11 +109,89 @@ final class OrganizerCollector implements AutoCloseable {
         synchronized (admission) {
             if (closed) return;
             closed = true;
+            if (active != null) active.pending.clear();
             active = null;
             ++generation;
             changePhase(Phase.CLOSED, "Collector unloaded.");
         }
+        ticker.cancel(false);
         worker.shutdown();
+    }
+
+    void observeRequest(int messageId, HttpRequest request, Annotations annotations) {
+        observe(messageId, new Capture(request, null, annotations));
+    }
+
+    void observeResponse(int messageId, HttpRequest request, HttpResponse response, Annotations annotations) {
+        observe(messageId, new Capture(request, response, annotations));
+    }
+
+    private void observe(int messageId, Capture capture) {
+        Run run = active;
+        if (run == null) return;
+        try {
+            if (!run.scope.matches(capture.request().httpService().host())) return;
+        } catch (RuntimeException e) { return; }
+        boolean overflow = false;
+        synchronized (admission) {
+            if (!current(run)) return;
+            Pending previous = run.pending.get(messageId);
+            if (previous == null && run.pending.size() + run.processing >= MAX_PENDING) {
+                run.pending.clear();
+                active = null;
+                changePhase(Phase.ERROR, "Collection queue is full. Enable again to rescan retained Proxy history.");
+                overflow = true;
+            } else if (previous == null || capture.response() != null) {
+                long deadline = previous == null
+                        ? nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(RESPONSE_GRACE_MILLIS) : previous.deadline();
+                run.pending.put(messageId, new Pending(capture, deadline));
+            }
+        }
+        if (overflow) submit(() -> log("PhoenixBox Organizer: collection queue is full; enable again to rescan."));
+    }
+
+    private void tick() {
+        Run run = active;
+        if (run == null || run.phase == Phase.INDEXING) return;
+        guarded(run, () -> {
+            if (hasReady(run)) {
+                refreshIndex(run);
+                drainLive(run);
+            }
+            publish(run, run.phase == Phase.COLLECTING ? "Collecting new Proxy traffic." : "Importing history…");
+        });
+    }
+
+    private boolean ready(Pending pending) {
+        return pending.capture().response() != null || nanoTime.getAsLong() - pending.deadline() >= 0;
+    }
+
+    private boolean hasReady(Run run) {
+        synchronized (admission) {
+            return current(run) && run.pending.values().stream().anyMatch(this::ready);
+        }
+    }
+
+    private void drainLive(Run run) {
+        for (int i = 0; i < HISTORY_BATCH_SIZE && current(run); i++) {
+            Capture capture = null;
+            synchronized (admission) {
+                if (!current(run)) return;
+                var iterator = run.pending.values().iterator();
+                while (iterator.hasNext()) {
+                    Pending next = iterator.next();
+                    if (ready(next)) {
+                        capture = next.capture();
+                        iterator.remove();
+                        run.processing++;
+                        break;
+                    }
+                }
+            }
+            if (capture == null) return;
+            try { copy(run, capture); }
+            finally { synchronized (admission) { run.processing--; } }
+        }
     }
 
     private boolean current(Run run) { return active == run; }
@@ -107,6 +200,7 @@ final class OrganizerCollector implements AutoCloseable {
         settings.save(run.config);
         if (!current(run)) return;
         refreshIndex(run);
+        drainLive(run);
         if (!current(run)) return;
         List<ProxyHttpRequestResponse> rows = proxy.history();
         if (!current(run)) return;
@@ -203,11 +297,17 @@ final class OrganizerCollector implements AutoCloseable {
                 if (!current(run)) return;
                 run.failures++;
                 publish(run, "Collection failed. Enable again to rescan retained Proxy history.");
+                run.pending.clear();
                 active = null;
                 changePhase(Phase.ERROR, snapshot.message());
             }
-            errorLog.accept("PhoenixBox Organizer: collection failed; enable again to rescan. (" + e.getClass().getSimpleName() + ")");
+            log("PhoenixBox Organizer: collection failed; enable again to rescan. (" + e.getClass().getSimpleName() + ")");
         }
+    }
+
+    private void log(String message) {
+        try { errorLog.accept(message); }
+        catch (RuntimeException ignored) { /* Logging may disappear during unload. */ }
     }
 
     private void submit(Runnable action) {
@@ -221,7 +321,7 @@ final class OrganizerCollector implements AutoCloseable {
         synchronized (admission) {
             if (!current(run)) return;
             snapshot = new Snapshot(run.phase, run.config, run.generation, run.position, run.total,
-                    run.added, run.duplicates, run.opaque, run.failures, 0, message);
+                    run.added, run.duplicates, run.opaque, run.failures, run.pending.size() + run.processing, message);
         }
     }
 
