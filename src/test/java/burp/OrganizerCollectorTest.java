@@ -59,7 +59,8 @@ class OrganizerCollectorTest {
         try (Rig r = new Rig(); var factories = mockStatic(HttpRequestResponse.class)) {
             HttpRequest request = query("/final/");
             var row = history(request, 1);
-            when(row.request()).thenReturn(query("/original/"));
+            HttpRequest original = query("/original/");
+            when(row.request()).thenReturn(original);
             HttpResponse response = mock(HttpResponse.class);
             Annotations notes = mock(Annotations.class);
             when(row.response()).thenReturn(response);
@@ -92,7 +93,8 @@ class OrganizerCollectorTest {
         try (Rig r = new Rig()) {
             var old = history(query("/", "a", "1"), 9);
             var recent = history(query("/", "a", "2"), 1);
-            when(recent.time()).thenReturn(old.time().plusSeconds(1));
+            ZonedDateTime newer = old.time().plusSeconds(1);
+            when(recent.time()).thenReturn(newer);
             r.history.addAll(List.of(old, recent));
             r.start();
             assertEquals(List.of(recent.finalRequest()), r.sent);
