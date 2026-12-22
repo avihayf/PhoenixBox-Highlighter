@@ -66,6 +66,7 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
 
     /** The release version, stamped in by the build and shown in Burp. */
     static final String VERSION = readVersion();
+    static final String TITLE = "PhoenixBox – Firefox Container Proxy Integration v" + VERSION;
 
     private static final String HEADER_NAME = "x-mac-container-color";
     private static final String NAME_HEADER_NAME = "x-mac-container-name";
@@ -159,8 +160,7 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
         this.logging = api.logging();
         this.repeater = api.repeater();
 
-        String title = "PhoenixBox Highlighter v" + VERSION;
-        api.extension().setName(title);
+        api.extension().setName(TITLE);
         api.proxy().registerRequestHandler(this);
         api.proxy().registerWebSocketCreationHandler(webSockets);
         api.http().registerHttpHandler(this);
@@ -175,7 +175,7 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
                         startListenerService(api);
                     } catch (RuntimeException e) {
                         // Legacy colouring/stripping still works if pairing cannot start.
-                        api.logging().logToError(title + ": could not start the PhoenixBox connection: " + e);
+                        api.logging().logToError(TITLE + ": could not start the PhoenixBox connection: " + e);
                     }
                 }
             };
@@ -190,7 +190,7 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
             }
         }
 
-        api.logging().logToOutput(title + " loaded");
+        api.logging().logToOutput(TITLE + " loaded");
     }
 
     /** The token behind the manual pairing string, for when PhoenixBox cannot discover Burp. */
@@ -263,7 +263,7 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
             sync.setControl(new ListenerAddress(controlHost, controlPort));
             controlServer = server;
         } catch (IOException e) {
-            api.logging().logToError("PhoenixBox Highlighter: no free control port between "
+            api.logging().logToError(TITLE + ": no free control port between "
                     + ControlServer.DEFAULT_PORT + " and " + ControlServer.LAST_PORT + " on " + controlHost + ": " + e);
         }
 
@@ -273,7 +273,7 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
             try {
                 sync.expireIfIdle();
             } catch (RuntimeException e) {
-                api.logging().logToError("PhoenixBox Highlighter: closing idle listeners failed: " + e);
+                api.logging().logToError(TITLE + ": closing idle listeners failed: " + e);
             }
         }, 5, 5, TimeUnit.SECONDS);
 
@@ -293,7 +293,7 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
                     try {
                         sync.releaseNow();
                     } catch (RuntimeException e) {
-                        api.logging().logToError("PhoenixBox Highlighter: releasing after a revoke failed: " + e);
+                        api.logging().logToError(TITLE + ": releasing after a revoke failed: " + e);
                     }
                 }),
                 sync, pairing);
@@ -339,7 +339,7 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
                 } catch (RuntimeException e) {
                     Logging log = logging;
                     if (log != null) {
-                        log.logToError("PhoenixBox Highlighter: could not remove container listeners: " + e);
+                        log.logToError(TITLE + ": could not remove container listeners: " + e);
                     }
                 } finally {
                     registry.clear();
@@ -610,7 +610,7 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
             String shown = colorValue.length() > MAX_LOGGED_COLOR_LENGTH
                     ? colorValue.substring(0, MAX_LOGGED_COLOR_LENGTH) + "…"
                     : colorValue;
-            log.logToError("PhoenixBox Highlighter: no highlight for " + HEADER_NAME + " value '"
+            log.logToError(TITLE + ": no highlight for " + HEADER_NAME + " value '"
                     + shown + "'. Supported values: " + SUPPORTED_VALUES);
         }
     }

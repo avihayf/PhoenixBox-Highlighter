@@ -259,8 +259,8 @@ class ContainerHighlighterTest {
 
         String version = ContainerHighlighter.VERSION;
         assertTrue(version.matches("\\d+\\.\\d+\\.\\d+"), "version comes from the build, got: " + version);
-        verify(api.extension()).setName("PhoenixBox Highlighter v" + version);
-        verify(logging).logToOutput("PhoenixBox Highlighter v" + version + " loaded");
+        verify(api.extension()).setName("PhoenixBox – Firefox Container Proxy Integration v" + version);
+        verify(logging).logToOutput("PhoenixBox – Firefox Container Proxy Integration v" + version + " loaded");
     }
 
     @Test

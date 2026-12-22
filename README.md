@@ -1,9 +1,8 @@
-# PhoenixBox Highlighter
+# PhoenixBox – Firefox Container Proxy Integration
 
-A Burp Suite extension that colours HTTP and WebSocket proxy history by [PhoenixBox](https://github.com/avihayf/PhoenixBox) container, and notes which container each request came from. It works in two modes:
+Pair Burp Suite with [PhoenixBox for Firefox](https://github.com/avihayf/PhoenixBox) to route selected Firefox containers through dedicated Burp proxy listeners. Use **Promote** in Firefox to send one session through Burp or compare several accounts side by side.
 
-- **Paired with PhoenixBox (automatic, one click in Burp):** each container with an open tab in PhoenixBox (while its Highlighter switch is on) gets its own Burp proxy listener, opened by this extension. The extension recognises the container by the listener a request arrives on (`listenerInterface()`). Requests carry no extra header, and are forwarded exactly as the browser sent them.
-- **Not paired:** PhoenixBox marks a container's requests with an `x-mac-container-color` header, as it does for the old v1.x Highlighter. The extension colours the request from it and strips the header before it goes anywhere.
+After you approve pairing in Burp, the extension automatically creates and removes listeners as containers open and close. It identifies each request by its incoming listener (`listenerInterface()`) and labels HTTP and WebSocket history with the container's name and colour. Paired attribution adds no headers and leaves requests intact. **Send to Repeater (PhoenixBox)** carries the container name into the tab title.
 
 ## How It Works
 
@@ -44,14 +43,15 @@ One PhoenixBox is paired at a time. Each sends its full list of open containers,
 
 The Allow click authorizes automatic pairing. The control server is **loopback-only**, on port 8079, or the next port up to 8099 if 8079 is taken. It keeps the first proxy listener's address only when that address is loopback (including IPv6 `::1`); otherwise it uses `127.0.0.1`. A LAN or all-interfaces proxy listener never exposes the control server to the LAN.
 
-PhoenixBox and Highlighter must run on the **same machine** for direct pairing. If the Burp preset uses a LAN address, automatic discovery on that address cannot reach the loopback control server: copy the manual pairing string from Burp's PhoenixBox tab into PhoenixBox instead. Remote control over plain HTTP is not supported. The proxy listeners carrying test traffic can still use their configured addresses.
+Firefox and Burp must run on the **same machine** for direct pairing. If the Burp preset uses a LAN address, copy the manual pairing string from Burp's PhoenixBox tab into PhoenixBox. The proxy listeners carrying test traffic can still use their configured addresses.
 
 Control connections are limited to two workers and 32 queued connections before authentication. Excess connections are closed immediately. Unloading closes active and queued sockets and drops queued work, while an already admitted Burp settings import finishes without interruption.
-- Discovery and pairing need a Firefox extension's `Origin` (`moz-extension://…`), which web pages can't send.
-- Everything else needs a token.
-- CORS preflights are always refused.
 
-A website therefore can't reach it.
+### Control server safeguards
+
+- Every request must have a single `Host` matching the bound loopback IP or `localhost` and the actual control port. The server compares these values directly without DNS lookup. A rebound domain retains its original hostname, so the server rejects it before dispatching a route.
+- The server rejects CORS preflights and any supplied `Origin` outside the `moz-extension://` scheme. Discovery and automatic pairing require that extension origin. Burp prompts you before issuing a new pairing token.
+- `/v1/sync` and `/v1/status` require a valid bearer token even when `Origin` is absent. Only an authenticated JSON sync can change listener settings through the control server.
 
 ## Listener Addresses
 
@@ -120,7 +120,7 @@ a note written in Intercept, and confirm that an unattributed connection remains
 
 ## Sending to Repeater
 
-Right-click a request and choose **Extensions > PhoenixBox Highlighter > Send to Repeater
+Right-click a request and choose **Extensions > PhoenixBox – Firefox Container Proxy Integration > Send to Repeater
 (PhoenixBox)**. It names the new tab `<number> <container>` — `1 Attacker`, `2 Admin` — so container
 attribution survives into Repeater, where tabs cannot otherwise be colored.
 
@@ -156,7 +156,7 @@ note or a tab label.
    or [build from source](#building--testing).
 3. In Burp Suite, go to **Extensions > Installed > Add**.
 4. Set **Extension type** to **Java** and select the JAR.
-5. Check the version: the Extensions list shows **PhoenixBox Highlighter v2.1.0**, and Burp has a
+5. Check that the Extensions list shows **PhoenixBox – Firefox Container Proxy Integration v2.1.1** and Burp has a
    new **PhoenixBox** tab.
 6. In PhoenixBox, select the **Burp Suite** proxy preset and turn on the **Highlighter** tile.
    When Burp asks whether to pair PhoenixBox, click **Allow**.
@@ -185,6 +185,6 @@ Inspired by [PwnFox](https://github.com/yeswehack/PwnFox).
 
 ## Release assets
 
-For v2.1.0, publish the versioned `PhoenixBoxHighlighter-2.1.0.jar` and an identical copy named
+For v2.1.1, publish the versioned `PhoenixBoxHighlighter-2.1.1.jar` and an identical copy named
 `PhoenixBoxHighlighter.jar`. PhoenixBox’s Download button uses GitHub’s latest-release URL with
 that stable asset name. See [CHANGELOG.md](CHANGELOG.md) for the release notes.

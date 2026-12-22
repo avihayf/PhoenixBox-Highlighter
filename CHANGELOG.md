@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.1 (unreleased)
+
+- Rename the Burp extension to PhoenixBox – Firefox Container Proxy Integration. The Firefox Highlighter tile and JAR filenames retain their existing names.
+- Check the loopback host and bound port before processing control requests. Reject duplicate Host, Origin, Authorization, Content-Type and Content-Length headers.
+- Allow unpairing and lease expiry during listener readiness checks. Discard stale results when listeners have been released.
+
 ## 2.1.0 — 2026-11-07
 
 - Restrict the HTTP control endpoint to loopback so pairing and bearer tokens are never exposed directly on LAN interfaces. Direct pairing now requires PhoenixBox and Burp on the same machine.

@@ -4,7 +4,7 @@ plugins {
 
 // The single source of the release version: stamped into the JAR name and manifest, and shown in
 // Burp, where PhoenixBox users confirm which version they have loaded.
-version = '2.1.0'
+version = '2.1.1'
 
 repositories {
     mavenCentral()
@@ -39,7 +39,7 @@ tasks.processResources {
 tasks.jar {
     archiveBaseName = 'PhoenixBoxHighlighter'
     manifest {
-        attributes 'Implementation-Title': 'PhoenixBox Highlighter',
+        attributes 'Implementation-Title': 'PhoenixBox – Firefox Container Proxy Integration',
                    'Implementation-Version': project.version,
                    'Implementation-Vendor': '0xR3DB0MB'
     }
