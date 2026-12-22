@@ -6,6 +6,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static burp.ListenerConfigTest.USER_8080;
@@ -168,6 +172,46 @@ class SyncServiceTest {
         assertEquals(1, options.entries().size());
         assertNull(registry.lookup("127.0.0.1:18080"));
         assertEquals(-1, sync.lastSync());
+    }
+
+    @Test
+    void releaseDuringReadinessCheckCannotBeUndoneByALateProbe() throws Exception {
+        CountDownLatch checking = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        AddressProbe slow = new AddressProbe() {
+            public Result probe(ListenerAddress address) {
+                return Result.FREE;
+            }
+
+            public boolean answers(ListenerAddress address) {
+                checking.countDown();
+                try {
+                    if (!resume.await(5, TimeUnit.SECONDS)) throw new AssertionError("probe timed out");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return true;
+            }
+        };
+        SyncService service = new SyncService(new ListenerManager(options, store), registry, knownNames, slow,
+                at("127.0.0.1:8079"), now::get);
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var pending = workers.submit(() -> service.sync(body("[{\"id\":\"a\"}]")));
+            assertTrue(checking.await(3, TimeUnit.SECONDS));
+            workers.submit(service::releaseNow).get(1, TimeUnit.SECONDS);
+            assertEquals(1, options.entries().size());
+            resume.countDown();
+            var failure = assertThrows(ExecutionException.class, () -> pending.get(2, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof SyncService.BadSync);
+            assertFalse(service.isPaired());
+            assertTrue(service.rows().isEmpty());
+            assertEquals(0, registry.size());
+        } finally {
+            resume.countDown();
+            workers.shutdownNow();
+        }
     }
 
     @Test

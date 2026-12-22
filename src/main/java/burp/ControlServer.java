@@ -37,6 +37,8 @@ final class ControlServer {
     static final int MAX_HEADER_BYTES = 8 * 1024;
     static final int MAX_BODY_BYTES = 64 * 1024;
     private static final int READ_TIMEOUT_MS = 5_000;
+    private static final Set<String> SINGLE_HEADERS = Set.of(
+            "host", "origin", "authorization", "content-length", "content-type");
 
     record Request(String method, String path, Map<String, String> headers, String body) {
     }
@@ -301,9 +303,9 @@ final class ControlServer {
             } catch (SocketException closed) {
                 return;
             } catch (IOException e) {
-                errorLog.accept("PhoenixBox Highlighter: control connection failed: " + e.getMessage());
+                errorLog.accept(ContainerHighlighter.TITLE + ": control connection failed: " + e.getMessage());
             } catch (RuntimeException failure) {
-                errorLog.accept("PhoenixBox Highlighter: control admission failed: " + failure);
+                errorLog.accept(ContainerHighlighter.TITLE + ": control admission failed: " + failure);
                 return;
             }
         }
@@ -326,11 +328,15 @@ final class ControlServer {
                 synchronized (lifecycle) {
                     if (stopped) return;
                 }
-                response = request == null
-                        ? new Response(400, "{\"error\":\"malformed request\"}")
-                        : handler.handle(request);
+                if (request == null) {
+                    response = Handler.error(400, "malformed request");
+                } else if (!validHost(request.headers().get("host"), socket.getLocalAddress(), socket.getLocalPort())) {
+                    response = Handler.error(403, "forbidden host");
+                } else {
+                    response = handler.handle(request);
+                }
             } catch (RuntimeException e) {
-                errorLog.accept("PhoenixBox Highlighter: control request failed: " + e);
+                errorLog.accept(ContainerHighlighter.TITLE + ": control request failed: " + e);
                 response = new Response(500, "{\"error\":\"internal error\"}");
             }
             write(socket.getOutputStream(), response);
@@ -341,6 +347,19 @@ final class ControlServer {
                 connections.remove(socket);
             }
         }
+    }
+
+    // DNS rebinding preserves the page's hostname. Compare the literal authority with the
+    // accepted socket, without ever resolving a client-supplied hostname.
+    static boolean validHost(String host, InetAddress local, int port) {
+        if (host == null || !local.isLoopbackAddress()) return false;
+        String suffix = ":" + port;
+        if (host.equalsIgnoreCase("localhost" + suffix)) return true;
+        String address = local.getHostAddress();
+        if (local instanceof java.net.Inet6Address) {
+            return host.equals("[::1]" + suffix) || host.equals("[" + address + "]" + suffix);
+        }
+        return host.equals(address + suffix);
     }
 
     /** Parses one HTTP/1.1 request, or returns {@code null} when it is malformed or oversized. */
@@ -366,8 +385,11 @@ final class ControlServer {
         for (int i = 1; i < lines.length; i++) {
             int colon = lines[i].indexOf(':');
             if (colon > 0) {
-                headers.put(lines[i].substring(0, colon).trim().toLowerCase(Locale.ROOT),
-                        lines[i].substring(colon + 1).trim());
+                String name = lines[i].substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                String previous = headers.put(name, lines[i].substring(colon + 1).trim());
+                if (previous != null && SINGLE_HEADERS.contains(name)) {
+                    return null;
+                }
             }
         }
 

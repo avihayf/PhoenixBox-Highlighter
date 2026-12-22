@@ -73,6 +73,11 @@ class ControlServerTest {
 
     @Test
     void refusesAWrongOrMissingToken() {
+        assertEquals(401, handler.handle(request("POST", "/v1/sync", SYNC_BODY,
+                "content-type", "application/json", "origin", EXTENSION)).status());
+        assertEquals(401, handler.handle(request("POST", "/v1/sync", SYNC_BODY,
+                "content-type", "application/json", "authorization", "Bearer nope")).status());
+        assertEquals(0, sync.listenerCount());
         assertEquals(401, handler.handle(request("GET", "/v1/status", "")).status());
         assertEquals(401, handler.handle(request("GET", "/v1/status", "", "authorization", "Bearer nope")).status());
         assertEquals(401, handler.handle(request("GET", "/v1/status", "", "authorization", TOKEN)).status());
@@ -254,7 +259,7 @@ class ControlServerTest {
         }
         server.start("127.0.0.1", port, port);
         try (var client = new java.net.Socket("127.0.0.1", port)) {
-            String raw = "POST /v1/sync HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + TOKEN
+            String raw = "POST /v1/sync HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nAuthorization: Bearer " + TOKEN
                     + "\r\nContent-Type: application/json\r\nContent-Length: " + SYNC_BODY.length()
                     + "\r\n\r\n" + SYNC_BODY;
             client.getOutputStream().write(raw.getBytes(StandardCharsets.UTF_8));
@@ -329,12 +334,61 @@ class ControlServerTest {
     }
 
     private static String wireRequest(int port, String path, String body, String authorization) throws IOException {
+        return post(port, path, body, "Host: 127.0.0.1:" + port + "\r\nOrigin: " + EXTENSION + "\r\n" + authorization);
+    }
+
+    @Test
+    void matchesTheBoundLoopbackAddressAndPort() throws IOException {
+        var ipv6 = java.net.InetAddress.getByName("::1");
+        assertTrue(ControlServer.validHost("[::1]:8087", ipv6, 8087));
+        assertTrue(ControlServer.validHost("[0:0:0:0:0:0:0:1]:8087", ipv6, 8087));
+        assertFalse(ControlServer.validHost("127.0.0.1:8087", ipv6, 8087));
+        var alternate = java.net.InetAddress.getByName("127.0.0.2");
+        assertTrue(ControlServer.validHost("127.0.0.2:8079", alternate, 8079));
+        assertFalse(ControlServer.validHost("127.0.0.1:8079", alternate, 8079));
+        assertFalse(ControlServer.validHost("127.0.0.2", alternate, 8079));
+    }
+
+    @Test
+    void rejectsDuplicateSecurityHeadersBeforeReadingTheBody() throws IOException {
+        for (String name : List.of("Host", "Origin", "Authorization", "Content-Length", "Content-Type")) {
+            String head = "POST /v1/sync HTTP/1.1\r\n" + name + ": 0\r\n"
+                    + name.toLowerCase(java.util.Locale.ROOT) + ": 0\r\n\r\n";
+            assertNull(ControlServer.read(new ByteArrayInputStream(head.getBytes(StandardCharsets.UTF_8))), name);
+        }
+    }
+
+    @Test
+    void checksHostBeforePairingOrSyncEvenWhenOriginIsAbsent() throws Exception {
+        ControlServer server = new ControlServer(handler, message -> { });
+        int port = freePort();
+        String foreign = "Host: example.test:" + port + "\r\n";
+        String auth = "Authorization: Bearer " + TOKEN + "\r\n";
+        try {
+            server.start("127.0.0.1", port, port);
+            for (String host : List.of("", foreign, "Host: 127.0.0.1:1\r\n",
+                    "Host: 127.0.0.1.example.test:" + port + "\r\n")) {
+                String result = post(port, "/v1/sync", SYNC_BODY, host + auth);
+                assertTrue(result.startsWith("HTTP/1.1 403"), result);
+            }
+            String pair = post(port, "/v1/pair", "{\"client\":\"" + CLIENT + "\"}",
+                    foreign + "Origin: " + EXTENSION + "\r\n");
+            assertTrue(pair.startsWith("HTTP/1.1 403"), pair);
+            assertNull(pairing.pending());
+            assertEquals(0, sync.listenerCount());
+            String local = post(port, "/v1/sync", SYNC_BODY, "Host: localhost:" + port + "\r\n" + auth);
+            assertTrue(local.startsWith("HTTP/1.1 200"), local);
+        } finally {
+            server.stop();
+        }
+    }
+
+    private static String post(int port, String path, String body, String headers) throws IOException {
         try (var client = new java.net.Socket("127.0.0.1", port)) {
             client.setSoTimeout(1_000);
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-            String head = "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: " + EXTENSION
-                    + "\r\nContent-Type: application/json\r\nContent-Length: " + bytes.length
-                    + "\r\n" + authorization + "\r\n";
+            String head = "POST " + path + " HTTP/1.1\r\n" + headers
+                    + "Content-Type: application/json\r\nContent-Length: " + bytes.length + "\r\n\r\n";
             client.getOutputStream().write(head.getBytes(StandardCharsets.UTF_8));
             client.getOutputStream().write(bytes);
             return new String(client.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
@@ -376,7 +430,8 @@ class ControlServerTest {
             while (System.nanoTime() < deadline && !response.startsWith("HTTP/1.1 200")) {
                 try (var client = new java.net.Socket("127.0.0.1", port)) {
                     client.setSoTimeout(500);
-                    String raw = "GET /v1/status HTTP/1.1\r\nAuthorization: Bearer " + TOKEN + "\r\n\r\n";
+                    String raw = "GET /v1/status HTTP/1.1\r\nHost: 127.0.0.1:" + port
+                            + "\r\nAuthorization: Bearer " + TOKEN + "\r\n\r\n";
                     client.getOutputStream().write(raw.getBytes(StandardCharsets.UTF_8));
                     response = new String(client.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
                 } catch (java.net.SocketException ignored) {

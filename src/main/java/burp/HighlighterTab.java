@@ -59,7 +59,7 @@ final class HighlighterTab extends JPanel {
         JPanel top = new JPanel();
         top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
 
-        JLabel title = new JLabel("PhoenixBox Highlighter v" + ContainerHighlighter.VERSION);
+        JLabel title = new JLabel(ContainerHighlighter.TITLE);
         title.setFont(title.getFont().deriveFont(title.getFont().getSize2D() + 3f));
         top.add(left(title));
         top.add(Box.createVerticalStrut(6));

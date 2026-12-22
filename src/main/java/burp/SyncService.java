@@ -58,6 +58,10 @@ final class SyncService {
     private final LongSupplier clock;
 
     private Map<String, ListenerAddress> current = new HashMap<>();
+    // Keep full updates in order. Release and expiry only need the service monitor, so they
+    // can invalidate a pending update even while Burp is bringing listeners up.
+    private final Object updateLock = new Object();
+    private volatile long releaseGeneration;
 
     // Read by Burp's UI thread without taking this object's lock. A sync holds the lock while
     // Burp applies the listener change, and Burp does that by waiting on its UI thread; if the UI
@@ -81,7 +85,8 @@ final class SyncService {
         this.control = control;
     }
 
-    synchronized Map<String, Object> sync(Map<String, Object> body) {
+    Map<String, Object> sync(Map<String, Object> body) {
+        long generation = releaseGeneration;
         requireRunning();
         if (body == null || !(body.get("protocol") instanceof Number)
                 || ((Number) body.get("protocol")).intValue() != PROTOCOL) {
@@ -91,7 +96,10 @@ final class SyncService {
         // Unpairing: PhoenixBox is about to fall back to the legacy colour header, so leave paired
         // mode now rather than when the lease runs out, or that header would not be stripped.
         if (Boolean.TRUE.equals(body.get("release"))) {
-            release();
+            synchronized (this) {
+                requireCurrent(generation);
+                release();
+            }
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("protocol", (long) PROTOCOL);
             response.put("jar", ContainerHighlighter.VERSION);
@@ -102,35 +110,59 @@ final class SyncService {
         ListenerAddress preset = parsePreset(body.get("preset"));
         List<AddressAllocator.Request> requests = parseContainers(body.get("containers"));
 
-        AddressAllocator allocator = new AddressAllocator(
-                preset, control, manager.userListeners(), manager.owned(), probe);
-        Map<String, AddressAllocator.Assignment> assignments = allocator.allocate(requests, current);
+        synchronized (updateLock) {
+            return update(preset, requests, generation);
+        }
+    }
 
+    private Map<String, Object> update(ListenerAddress preset, List<AddressAllocator.Request> requests,
+                                       long generation) {
+        AddressAllocator allocator;
+        Map<String, ListenerAddress> previous;
+        synchronized (this) {
+            requireCurrent(generation);
+            allocator = new AddressAllocator(preset, control, manager.userListeners(), manager.owned(), probe);
+            previous = current;
+        }
+        Map<String, AddressAllocator.Assignment> assignments = allocator.allocate(requests, previous);
         Set<ListenerAddress> ownedWanted = new LinkedHashSet<>();
         assignments.values().stream()
                 .filter(a -> a.isOk() && !a.adopted())
                 .forEach(a -> ownedWanted.add(a.address()));
 
         Map<String, String> failures = new HashMap<>();
-        requireRunning();
         try {
-            Set<ListenerAddress> opened = manager.apply(ownedWanted);
-            // Checked every time, not just when newly opened: PhoenixBox only routes to an address
-            // reported ok, so an owned listener that has since died must not be reported ok again.
+            Set<ListenerAddress> opened;
+            synchronized (this) {
+                requireCurrent(generation);
+                opened = manager.apply(ownedWanted);
+            }
+
+            // Probe outside the service monitor. Existing listeners can also have gone down.
             for (ListenerAddress address : ownedWanted) {
-                boolean up = opened.contains(address) ? waitUntilAnswering(address) : probe.answers(address);
+                requireCurrent(generation);
+                boolean up = opened.contains(address) ? waitUntilAnswering(address, generation) : probe.answers(address);
                 if (!up) {
                     failures.put(address.toString(), "Burp did not open a listener on " + address);
                 }
             }
+        } catch (BadSync cancelled) {
+            throw cancelled;
         } catch (RuntimeException e) {
-            // Burp refused the settings change: nothing new is up, so nothing may be routed to it.
             String reason = "Burp refused the listener change: " + e.getMessage();
             ownedWanted.forEach(address -> failures.put(address.toString(), reason));
         }
+        synchronized (this) {
+            requireCurrent(generation);
+            return publish(requests, assignments, failures);
+        }
+    }
 
+    private void requireCurrent(long generation) {
         requireRunning();
-        return publish(requests, assignments, failures);
+        if (generation != releaseGeneration) {
+            throw new BadSync("listeners were released during sync");
+        }
     }
 
     /** Non-blocking: the unload callback can run on Burp's UI thread while a sync needs that UI. */
@@ -164,6 +196,7 @@ final class SyncService {
 
     /** Back to unpaired: no container listeners, and the legacy colour header handled again. */
     private void release() {
+        releaseGeneration++;
         lastSync = -1;
         current = new HashMap<>();
         rows = List.of();
@@ -249,9 +282,10 @@ final class SyncService {
         return response;
     }
 
-    private boolean waitUntilAnswering(ListenerAddress address) {
+    private boolean waitUntilAnswering(ListenerAddress address, long generation) {
         long deadline = System.nanoTime() + LISTENER_START_TIMEOUT_MS * 1_000_000;
         while (true) {
+            requireCurrent(generation);
             if (probe.answers(address)) {
                 return true;
             }
