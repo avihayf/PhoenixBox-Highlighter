@@ -240,12 +240,12 @@ class WebSocketHighlighterTest {
     }
 
     @Test
-    void preservesUserNotesAndSupportsNameOnlyAndLegacyColorOnly() {
+    void preservesUserNotesAndSupportsNameOnlyContainers() {
         try (var highlighter = new WebSocketHighlighter()) {
             highlighter.rememberUpgrade(upgrade(1, "a", "/chat", false), null, "Toolbar");
             assertLabel(open(highlighter, upgrade(9, "a", "/chat", false)), null, "Toolbar");
             highlighter.rememberUpgrade(upgrade(2, "b", "/chat", false), HighlightColor.BLUE, null);
-            assertLabel(open(highlighter, upgrade(9, "b", "/chat", false)), HighlightColor.BLUE, "");
+            assertNull(open(highlighter, upgrade(9, "b", "/chat", false)).handler.get());
             highlighter.rememberUpgrade(upgrade(3, "c", "/chat", false), HighlightColor.RED, "Work");
             Notes notes = new Notes();
             notes.note = "Investigate auth";

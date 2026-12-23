@@ -32,7 +32,7 @@ final class HighlighterTab extends JPanel {
     private final JLabel modeLabel = new JLabel();
     private final JLabel statusLabel = new JLabel();
     private final JPanel requestBanner = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
-    private final JLabel requestLabel = new JLabel();
+    private PairingService.Pending displayedRequest;
     private final JTextField pairingField = new JTextField();
     private final RowsModel rowsModel = new RowsModel();
     private final JLabel pairedLabel = new JLabel();
@@ -67,18 +67,11 @@ final class HighlighterTab extends JPanel {
         top.add(left(statusLabel));
         top.add(Box.createVerticalStrut(8));
 
-        JButton allow = new JButton("Allow");
-        JButton deny = new JButton("Deny");
-        allow.addActionListener(e -> answer(true));
-        deny.addActionListener(e -> answer(false));
-        requestBanner.add(requestLabel);
-        requestBanner.add(allow);
-        requestBanner.add(deny);
         requestBanner.setVisible(false);
         top.add(left(requestBanner));
 
         top.add(Box.createVerticalStrut(8));
-        unpairButton.setToolTipText("Unpairs PhoenixBox and replaces the manual pairing string.");
+        unpairButton.setToolTipText("Revokes all pairings, closes container listeners and generates a new manual code.");
         unpairButton.addActionListener(e -> {
             revokeAll.run();
             afterRevoke.run();
@@ -124,12 +117,31 @@ final class HighlighterTab extends JPanel {
         SwingUtilities.invokeLater(this::refresh);
     }
 
-    private void answer(boolean allow) {
-        PairingService.Pending request = pairing.pending();
-        if (request != null) {
-            pairing.decide(request.id(), allow);
-        }
+    private void answer(PairingService.Pending request, boolean allow) {
+        pairing.decide(request, allow);
         refresh();
+    }
+
+    private void showRequest(PairingService.Pending request) {
+        if (request == displayedRequest) return;
+        displayedRequest = request;
+        requestBanner.removeAll();
+        if (request != null) {
+            PairingService.Client replaced = pairing.current();
+            requestBanner.add(new JLabel("Pairing request from " + request.label() + " (" + request.origin()
+                    + ", client " + shortId(request.id()) + "). It will be able to open proxy listeners."
+                    + (replaced == null ? "" : " Allowing replaces the current pairing with " + replaced.label() + ".")));
+            // A queued click on an old button must keep the old request, even after a refresh.
+            JButton allow = new JButton("Allow");
+            JButton deny = new JButton("Deny");
+            allow.addActionListener(e -> answer(request, true));
+            deny.addActionListener(e -> answer(request, false));
+            requestBanner.add(allow);
+            requestBanner.add(deny);
+        }
+        requestBanner.setVisible(request != null);
+        requestBanner.revalidate();
+        requestBanner.repaint();
     }
 
     private void refresh() {
@@ -139,29 +151,24 @@ final class HighlighterTab extends JPanel {
         }
 
         modeLabel.setText(sync.isPaired()
-                ? "Mode: paired — highlighting by listener, no headers."
-                : "Mode: not paired — legacy colour header (coloured, stripped).");
+                ? "Highlighting by container listener."
+                : "Highlighting inactive. Connect PhoenixBox 4.0 or later in Firefox.");
         long last = sync.lastSync();
         String seen = last < 0 ? "no PhoenixBox syncing" : "last sync " + ((System.currentTimeMillis() - last) / 1000) + "s ago";
         statusLabel.setText(controlStatus.get() + " · " + seen + " · " + sync.listenerCount() + " container listener(s)");
 
-        PairingService.Pending request = pairing.pending();
-        if (request == null) {
-            requestBanner.setVisible(false);
-        } else {
-            PairingService.Client replaced = pairing.current();
-            requestLabel.setText("Pairing request from " + request.label() + " (" + request.origin()
-                    + ", client " + shortId(request.id()) + "). It will be able to open proxy listeners."
-                    + (replaced == null ? "" : " Allowing replaces the current pairing with " + replaced.label() + "."));
-            requestBanner.setVisible(true);
-        }
+        showRequest(pairing.pending());
 
         pairingField.setText(pairingString.get());
         PairingService.Client current = pairing.current();
-        pairedLabel.setText(current == null
-                ? "Not paired with PhoenixBox."
-                : "Paired with " + current.label() + " (" + current.origin() + ", client " + shortId(current.id()) + ")");
-        unpairButton.setVisible(current != null);
+        if (current == null) {
+            pairedLabel.setText(sync.isPaired() ? "Connected by manual pairing." : "No active pairing.");
+            unpairButton.setText("Reset pairing code");
+        } else {
+            pairedLabel.setText("Paired with " + current.label() + " (" + current.origin()
+                    + ", client " + shortId(current.id()) + ")");
+            unpairButton.setText("Unpair");
+        }
         rowsModel.setRows(sync.rows());
     }
 

@@ -92,6 +92,8 @@ final class ControlServer {
                 return pair(request, origin);
             }
 
+            // A reset between authentication and dispatch must invalidate this request too.
+            long generation = sync.releaseGeneration();
             if (!pairing.isAuthorized(request.headers().get("authorization"))) {
                 return error(401, "missing or wrong pairing token");
             }
@@ -118,7 +120,7 @@ final class ControlServer {
                 }
 
                 try {
-                    return new Response(200, Json.write(sync.sync(body)));
+                    return new Response(200, Json.write(sync.sync(body, generation)));
                 } catch (SyncService.BadSync e) {
                     return error(400, e.getMessage());
                 }
@@ -134,8 +136,8 @@ final class ControlServer {
             } catch (IllegalArgumentException e) {
                 return error(400, "body is not valid JSON");
             }
-            if (body == null) {
-                return error(400, "expected a JSON object");
+            if (!SyncService.supportsClient(body)) {
+                return error(400, SyncService.UPGRADE_REQUIRED);
             }
 
             Object client = body.get("client");
@@ -146,6 +148,8 @@ final class ControlServer {
                     origin);
 
             Map<String, Object> reply = new LinkedHashMap<>();
+            reply.put("protocol", (long) SyncService.PROTOCOL);
+            reply.put("jar", ContainerHighlighter.VERSION);
             switch (result.status()) {
                 case APPROVED:
                     reply.put("status", "approved");

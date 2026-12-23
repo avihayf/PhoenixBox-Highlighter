@@ -9,7 +9,7 @@ import java.util.List;
 /** The pairing token and the one-line string the user copies from Burp into PhoenixBox. */
 final class Pairing {
 
-    static final String PREFIX = "phx1";
+    static final String PREFIX = "phx2";
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -35,7 +35,13 @@ final class Pairing {
         if (!listeners.isEmpty()) {
             String host = listeners.get(0).boundHost();
             try {
-                if (host != null && InetAddress.getByName(host).isLoopbackAddress()) return host;
+                if (host != null) {
+                    InetAddress address = InetAddress.getByName(host);
+                    if (address.isLoopbackAddress()) {
+                        // Bind and advertise the same literal, including for aliases in Burp settings.
+                        return address instanceof java.net.Inet6Address ? "::1" : address.getHostAddress();
+                    }
+                }
             } catch (UnknownHostException ignored) {
                 // A bad proxy address must never broaden the control endpoint's exposure.
             }

@@ -7,14 +7,7 @@ import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.HighlightColor;
-import burp.api.montoya.http.handler.HttpHandler;
-import burp.api.montoya.http.handler.HttpRequestToBeSent;
-import burp.api.montoya.http.handler.HttpResponseReceived;
-import burp.api.montoya.http.handler.RequestToBeSentAction;
-import burp.api.montoya.http.handler.ResponseReceivedAction;
-import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.logging.Logging;
-import burp.api.montoya.http.message.HttpHeader;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.proxy.http.InterceptedRequest;
 import burp.api.montoya.proxy.http.ProxyRequestHandler;
@@ -32,47 +25,22 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
-import java.util.Set;
-import java.util.TreeSet;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BooleanSupplier;
 
 import static java.util.Collections.emptyList;
 
-/**
- * Colors proxy traffic by the PhoenixBox container it came from, in one of two modes.
- *
- * <ul>
- *   <li><b>Paired</b> with PhoenixBox: each marked container has its own proxy listener (see
- *       {@link SyncService}), and a request's container is known from the listener it arrived
- *       on. It is coloured and noted with the container's name. PhoenixBox sends no headers in
- *       this mode, so none are read or stripped.
- *   <li><b>Not paired</b> (legacy): PhoenixBox marks a container's requests with an
- *       {@code x-mac-container-color} header, as it does for the old v1.x Highlighter. The request
- *       is coloured, with no note, and the header is stripped at two independent points so it never
- *       reaches the target: the Proxy handler for browser traffic, and the HTTP handler for every
- *       tool.
- * </ul>
- */
-public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler, HttpHandler, ContextMenuItemsProvider {
+/** Attributes HTTP and WebSocket traffic using the proxy listeners assigned by PhoenixBox. */
+public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler, ContextMenuItemsProvider {
 
     /** The release version, stamped in by the build and shown in Burp. */
     static final String VERSION = readVersion();
     static final String TITLE = "PhoenixBox – Firefox Container Proxy Integration v" + VERSION;
-
-    private static final String HEADER_NAME = "x-mac-container-color";
-    private static final String NAME_HEADER_NAME = "x-mac-container-name";
-
-    /** Stripped in legacy mode. The name is never sent by PhoenixBox 3.1, but removing it costs nothing. */
-    private static final List<String> MANAGED_HEADERS = List.of(HEADER_NAME, NAME_HEADER_NAME);
 
     /**
      * The colour values PhoenixBox emits. It normalises Firefox's container palette before
@@ -88,16 +56,6 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
             "pink", HighlightColor.PINK,
             "magenta", HighlightColor.MAGENTA
     );
-
-    private static final String SUPPORTED_VALUES = String.join(", ", new TreeSet<>(COLOR_MAP.keySet()));
-
-    /** Ceiling on distinct unrecognised values we report, so a noisy source cannot grow this set. */
-    private static final int MAX_REPORTED_UNKNOWN_COLORS = 32;
-
-    /** How much of an unrecognised value we echo to the log; the header is attacker-influenced. */
-    private static final int MAX_LOGGED_COLOR_LENGTH = 64;
-
-    private final Set<String> reportedUnknownColors = ConcurrentHashMap.newKeySet();
 
     /**
      * Burp numbers Repeater tabs itself, but supplying a tab name replaces that number rather than
@@ -119,9 +77,6 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
 
     /** Replaced with the project-backed set once Burp hands us persistence. */
     private volatile KnownNames knownNames = new KnownNames(null);
-
-    /** Whether a paired PhoenixBox is driving highlighting. Read for every proxied request. */
-    private volatile BooleanSupplier paired = () -> false;
 
     private volatile ListenerManager listenerManager;
     private volatile SyncService syncService;
@@ -151,10 +106,6 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
         return knownNames;
     }
 
-    void setPairedCheck(BooleanSupplier paired) {
-        this.paired = paired;
-    }
-
     @Override
     public void initialize(MontoyaApi api) {
         this.logging = api.logging();
@@ -163,7 +114,6 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
         api.extension().setName(TITLE);
         api.proxy().registerRequestHandler(this);
         api.proxy().registerWebSocketCreationHandler(webSockets);
-        api.http().registerHttpHandler(this);
         api.userInterface().registerContextMenuItemsProvider(this);
         api.extension().registerUnloadingHandler(this::shutdown);
 
@@ -174,7 +124,6 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
                     try {
                         startListenerService(api);
                     } catch (RuntimeException e) {
-                        // Legacy colouring/stripping still works if pairing cannot start.
                         api.logging().logToError(TITLE + ": could not start the PhoenixBox connection: " + e);
                     }
                 }
@@ -194,9 +143,9 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
     }
 
     /** The token behind the manual pairing string, for when PhoenixBox cannot discover Burp. */
-    private static final String TOKEN_KEY = "pairingToken";
+    private static final String TOKEN_KEY = "pairingTokenV2";
     /** The PhoenixBox profiles approved in Burp, with their tokens. */
-    private static final String CLIENTS_KEY = "pairedClients";
+    private static final String CLIENTS_KEY = "pairedClientsV2";
     /** Where early 2.0.0 builds remembered the control port; now cleared on load. */
     private static final String LEGACY_CONTROL_PORT_KEY = "controlPort";
 
@@ -254,7 +203,6 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
                 new ListenerAddress(controlHost, ControlServer.DEFAULT_PORT),
                 System::currentTimeMillis);
         syncService = sync;
-        paired = sync::isPaired;
 
         ControlServer server = new ControlServer(new ControlServer.Handler(pairing, sync),
                 api.logging()::logToError);
@@ -318,7 +266,6 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
             server.stop();
         }
         registry.clear();
-        paired = () -> false;
         Runnable cleanup = () -> {
             // Startup can still be waiting for an older generation's import.
             // Once it exits, close even resources created after shutdown began.
@@ -343,7 +290,6 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
                     }
                 } finally {
                     registry.clear();
-                    paired = () -> false;
                 }
             }
         };
@@ -460,158 +406,33 @@ public class ContainerHighlighter implements BurpExtension, ProxyRequestHandler,
         // shows the *received* request.
         ContainerRegistry.Container container = registry.lookup(interceptedRequest.listenerInterface());
 
-        if (container != null) {
-            webSockets.rememberUpgrade(interceptedRequest,
-                    container.color() == null ? null : COLOR_MAP.get(container.color()), container.name());
-            // Arrived on a container's listener: colour it and name it, and forward it exactly as
-            // the browser sent it.
-            return ProxyRequestReceivedAction.continueWith(interceptedRequest,
-                    annotateForListener(container, interceptedRequest.annotations()));
-        }
-
-        if (paired.getAsBoolean()) {
+        if (container == null) {
+            // Track unattributed upgrades too, so a collision cannot borrow a container label.
             webSockets.rememberUpgrade(interceptedRequest, null, null);
-            // A paired PhoenixBox sends no headers, so there is nothing to read or strip.
             return ProxyRequestReceivedAction.continueWith(interceptedRequest);
         }
 
-        String legacyColor = containerColorValue(interceptedRequest);
-        webSockets.rememberUpgrade(interceptedRequest,
-                legacyColor == null ? null : COLOR_MAP.get(legacyColor), null);
-
-        // Legacy: colour from the header, then strip it so it never appears in history, in the
-        // Intercept editor, or on the wire.
-        HttpRequest cleanRequest = withManagedHeadersRemoved(interceptedRequest);
-        if (cleanRequest == null) {
-            return ProxyRequestReceivedAction.continueWith(interceptedRequest);
-        }
-        return ProxyRequestReceivedAction.continueWith(cleanRequest,
-                colourFromHeader(interceptedRequest, interceptedRequest.annotations()));
+        HighlightColor highlight = container.color() == null ? null : COLOR_MAP.get(container.color());
+        webSockets.rememberUpgrade(interceptedRequest, highlight, container.name());
+        return ProxyRequestReceivedAction.continueWith(interceptedRequest,
+                annotateForListener(container.name(), highlight, interceptedRequest.annotations()));
     }
 
-    /**
-     * Legacy backstop for proxy traffic: {@link #handleRequestReceived} has already stripped the
-     * header, so this normally finds nothing. It only bites if a request somehow reaches the send
-     * stage without having passed through the receive stage.
-     */
     @Override
     public ProxyRequestToBeSentAction handleRequestToBeSent(InterceptedRequest interceptedRequest) {
         webSockets.observeUpgradeToBeSent(interceptedRequest);
-        if (paired.getAsBoolean()) {
-            return ProxyRequestToBeSentAction.continueWith(interceptedRequest);
-        }
-
-        HttpRequest cleanRequest = withManagedHeadersRemoved(interceptedRequest);
-        if (cleanRequest == null) {
-            return ProxyRequestToBeSentAction.continueWith(interceptedRequest);
-        }
-        return ProxyRequestToBeSentAction.continueWith(cleanRequest,
-                colourFromHeader(interceptedRequest, interceptedRequest.annotations()));
-    }
-
-    /**
-     * Legacy backstop for every tool, for requests that never passed through the Proxy handler while
-     * this extension was loaded, so the header cannot escape to the target from any tool.
-     */
-    @Override
-    public RequestToBeSentAction handleHttpRequestToBeSent(HttpRequestToBeSent requestToBeSent) {
-        if (paired.getAsBoolean()) {
-            return RequestToBeSentAction.continueWith(requestToBeSent);
-        }
-
-        HttpRequest cleanRequest = withManagedHeadersRemoved(requestToBeSent);
-        return RequestToBeSentAction.continueWith(cleanRequest == null ? requestToBeSent : cleanRequest);
-    }
-
-    @Override
-    public ResponseReceivedAction handleHttpResponseReceived(HttpResponseReceived responseReceived) {
-        return ResponseReceivedAction.continueWith(responseReceived);
-    }
-
-    /** Legacy mode: the highlight alone carries the container, with no note. */
-    private Annotations colourFromHeader(HttpRequest request, Annotations annotations) {
-        String colorValue = containerColorValue(request);
-        HighlightColor highlight = colorValue == null ? null : COLOR_MAP.get(colorValue);
-
-        if (highlight != null) {
-            return annotations.withHighlightColor(highlight);
-        }
-        if (colorValue != null) {
-            reportUnrecognizedColor(colorValue);
-        }
-        return annotations;
+        return ProxyRequestToBeSentAction.continueWith(interceptedRequest);
     }
 
     /** The note is the bare container name; the highlight alone carries the colour. */
-    private static Annotations annotateForListener(ContainerRegistry.Container container, Annotations annotations) {
-        HighlightColor highlight = container.color() == null ? null : COLOR_MAP.get(container.color());
+    private static Annotations annotateForListener(String name, HighlightColor highlight, Annotations annotations) {
         if (highlight != null) {
             annotations = annotations.withHighlightColor(highlight);
         }
         // Never clobber a note the user already wrote.
         if (!annotations.hasNotes()) {
-            annotations = annotations.withNotes(container.name());
+            annotations = annotations.withNotes(name);
         }
         return annotations;
-    }
-
-    private static String containerColorValue(HttpRequest request) {
-        String value = headerValueIgnoringCase(request, HEADER_NAME);
-        return value == null ? null : value.trim().toLowerCase(Locale.ROOT);
-    }
-
-    /**
-     * Returns every PhoenixBox header stripped from the request, or {@code null} when it carried
-     * none — letting callers forward the original instance untouched.
-     *
-     * <p>Works off the request's own header list and removes each header by the exact name it was
-     * sent with, rather than relying on Burp matching our lower-case constant case-insensitively.
-     */
-    private static HttpRequest withManagedHeadersRemoved(HttpRequest request) {
-        HttpRequest stripped = null;
-
-        for (HttpHeader header : request.headers()) {
-            String name = header == null ? null : header.name();
-
-            if (isManagedHeader(name)) {
-                stripped = (stripped == null ? request : stripped).withRemovedHeader(name);
-            }
-        }
-
-        return stripped;
-    }
-
-    private static boolean isManagedHeader(String headerName) {
-        return headerName != null
-                && MANAGED_HEADERS.contains(headerName.trim().toLowerCase(Locale.ROOT));
-    }
-
-    /** Case-insensitive header lookup that does not depend on Burp's own matching rules. */
-    private static String headerValueIgnoringCase(HttpRequest request, String headerName) {
-        for (HttpHeader header : request.headers()) {
-            String name = header == null ? null : header.name();
-
-            if (name != null && name.trim().equalsIgnoreCase(headerName)) {
-                return header.value();
-            }
-        }
-
-        return null;
-    }
-
-    private void reportUnrecognizedColor(String colorValue) {
-        Logging log = logging;
-
-        if (log == null || colorValue.isEmpty() || reportedUnknownColors.size() >= MAX_REPORTED_UNKNOWN_COLORS) {
-            return;
-        }
-
-        if (reportedUnknownColors.add(colorValue)) {
-            String shown = colorValue.length() > MAX_LOGGED_COLOR_LENGTH
-                    ? colorValue.substring(0, MAX_LOGGED_COLOR_LENGTH) + "…"
-                    : colorValue;
-            log.logToError(TITLE + ": no highlight for " + HEADER_NAME + " value '"
-                    + shown + "'. Supported values: " + SUPPORTED_VALUES);
-        }
     }
 }

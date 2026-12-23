@@ -47,7 +47,7 @@ class SyncServiceTest {
             at("127.0.0.1:8079"), now::get);
 
     private static Map<String, Object> body(String containersJson) {
-        return Json.asObject(Json.parse("{\"protocol\":1,\"preset\":{\"host\":\"127.0.0.1\",\"port\":8080},"
+        return Json.asObject(Json.parse("{\"protocol\":2,\"firefox\":\"4.0.0\",\"preset\":{\"host\":\"127.0.0.1\",\"port\":8080},"
                 + "\"containers\":" + containersJson + "}"));
     }
 
@@ -146,9 +146,9 @@ class SyncServiceTest {
     @Test
     void rejectsMalformedSyncs() {
         List<Map<String, Object>> bad = List.of(
-                Json.asObject(Json.parse("{\"protocol\":2,\"preset\":{\"host\":\"127.0.0.1\",\"port\":8080},\"containers\":[]}")),
-                Json.asObject(Json.parse("{\"protocol\":1,\"containers\":[]}")),
-                Json.asObject(Json.parse("{\"protocol\":1,\"preset\":{\"host\":\"127.0.0.1\",\"port\":0},\"containers\":[]}")),
+                Json.asObject(Json.parse("{\"protocol\":1,\"firefox\":\"4.0.0\",\"preset\":{\"host\":\"127.0.0.1\",\"port\":8080},\"containers\":[]}")),
+                Json.asObject(Json.parse("{\"protocol\":2,\"firefox\":\"4.0.0\",\"containers\":[]}")),
+                Json.asObject(Json.parse("{\"protocol\":2,\"firefox\":\"4.0.0\",\"preset\":{\"host\":\"127.0.0.1\",\"port\":0},\"containers\":[]}")),
                 body("{}"),
                 body("[{\"name\":\"no id\"}]"),
                 body("[{\"id\":\"a\"},{\"id\":\"a\"}]"),
@@ -271,7 +271,7 @@ class SyncServiceTest {
         sync.sync(body("[{\"id\":\"a\",\"name\":\"A\",\"color\":\"red\"}]"));
         assertEquals(2, options.entries().size());
 
-        Map<String, Object> released = sync.sync(Json.asObject(Json.parse("{\"protocol\":1,\"release\":true}")));
+        Map<String, Object> released = sync.sync(Json.asObject(Json.parse("{\"protocol\":2,\"firefox\":\"4.0.0\",\"release\":true}")));
 
         assertFalse(sync.isPaired());
         assertEquals(1, options.entries().size());

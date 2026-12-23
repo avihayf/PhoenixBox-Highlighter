@@ -110,13 +110,10 @@ final class PairingService {
             denied.remove(id);
         }
 
-        Pending current = pending;
-        if (current != null && clock.getAsLong() - current.since() > PENDING_TIMEOUT_MS) {
-            current = null;
-            pending = null;
-        }
+        Pending current = pending();
         if (current != null) {
-            return new Result(current.id().equals(id) ? Status.PENDING : Status.BUSY, null);
+            boolean sameClient = current.id().equals(id) && current.origin().equals(origin);
+            return new Result(sameClient ? Status.PENDING : Status.BUSY, null);
         }
 
         Pending asked = new Pending(id, cleanLabel(label), origin, clock.getAsLong());
@@ -125,14 +122,14 @@ final class PairingService {
         return new Result(Status.PENDING, null);
     }
 
-    /** The user's answer. Ignored unless it is about the request still waiting. */
-    synchronized void decide(String id, boolean allow) {
-        Pending current = pending;
-        if (current == null || !current.id().equals(id)) {
+    /** A repeated client ID can start a new request. Only the exact prompt shown may decide it. */
+    synchronized void decide(Pending displayed, boolean allow) {
+        if (displayed == null || displayed != pending()) {
             return;
         }
 
         pending = null;
+        String id = displayed.id();
         if (!allow) {
             denied.put(id, clock.getAsLong());
             return;
@@ -140,7 +137,7 @@ final class PairingService {
 
         // Replaces any earlier pairing: its token stops working at once.
         Map<String, Client> next = new LinkedHashMap<>();
-        next.put(id, new Client(id, current.label(), current.origin(), Pairing.newToken()));
+        next.put(id, new Client(id, displayed.label(), displayed.origin(), Pairing.newToken()));
         clients = java.util.Collections.unmodifiableMap(next);
         persist();
     }
@@ -155,6 +152,7 @@ final class PairingService {
 
     /** Revokes every pairing, the manual pairing string included. */
     synchronized void revokeAll(String newManualToken) {
+        pending = null;
         clients = Map.of();
         denied.clear();
         manualToken = newManualToken;
@@ -182,7 +180,7 @@ final class PairingService {
     /** Lock-free, for Burp's UI thread. */
     Pending pending() {
         Pending current = pending;
-        return current != null && clock.getAsLong() - current.since() > PENDING_TIMEOUT_MS ? null : current;
+        return current != null && clock.getAsLong() - current.since() >= PENDING_TIMEOUT_MS ? null : current;
     }
 
     /** Lock-free, for Burp's UI thread. */

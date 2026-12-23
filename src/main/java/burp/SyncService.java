@@ -18,7 +18,9 @@ import java.util.regex.Pattern;
  */
 final class SyncService {
 
-    static final int PROTOCOL = 1;
+    static final int PROTOCOL = 2;
+    static final String UPGRADE_REQUIRED = "Pair with PhoenixBox 4.0 or later using protocol 2";
+    private static final Pattern EXTENSION_VERSION = Pattern.compile("([0-9]{1,5})(?:\\.[0-9]{1,5}){1,3}");
 
     /**
      * With no sync for this long, PhoenixBox is assumed gone (Firefox quit or crashed) and our
@@ -85,16 +87,29 @@ final class SyncService {
         this.control = control;
     }
 
+    static boolean supportsClient(Map<String, Object> body) {
+        if (body == null || !(body.get("protocol") instanceof Number protocol)
+                || protocol.doubleValue() != PROTOCOL || !(body.get("firefox") instanceof String version)) {
+            return false;
+        }
+        var match = EXTENSION_VERSION.matcher(version);
+        return match.matches() && Integer.parseInt(match.group(1)) >= 4;
+    }
+
+    long releaseGeneration() {
+        return releaseGeneration;
+    }
+
     Map<String, Object> sync(Map<String, Object> body) {
-        long generation = releaseGeneration;
-        requireRunning();
-        if (body == null || !(body.get("protocol") instanceof Number)
-                || ((Number) body.get("protocol")).intValue() != PROTOCOL) {
-            throw new BadSync("unsupported protocol; this Highlighter speaks protocol " + PROTOCOL);
+        return sync(body, releaseGeneration);
+    }
+
+    Map<String, Object> sync(Map<String, Object> body, long generation) {
+        requireCurrent(generation);
+        if (!supportsClient(body)) {
+            throw new BadSync(UPGRADE_REQUIRED);
         }
 
-        // Unpairing: PhoenixBox is about to fall back to the legacy colour header, so leave paired
-        // mode now rather than when the lease runs out, or that header would not be stripped.
         if (Boolean.TRUE.equals(body.get("release"))) {
             synchronized (this) {
                 requireCurrent(generation);
@@ -184,17 +199,11 @@ final class SyncService {
         release();
     }
 
-    /**
-     * Leaves paired mode now: after a pairing is revoked in Burp, that PhoenixBox falls back to the
-     * legacy colour header, which is only stripped while unpaired. A PhoenixBox still paired
-     * re-enters paired mode with its next sync. Never call this on Burp's UI thread: it changes
-     * Burp's listeners, which Burp does on that thread.
-     */
+    /** Release after revocation off Burp's UI thread, which is needed for listener changes. */
     synchronized void releaseNow() {
         release();
     }
 
-    /** Back to unpaired: no container listeners, and the legacy colour header handled again. */
     private void release() {
         releaseGeneration++;
         lastSync = -1;
@@ -204,11 +213,7 @@ final class SyncService {
         manager.removeAll();
     }
 
-    /**
-     * Whether a paired PhoenixBox is driving highlighting: it synced within the lease and has not
-     * unpaired. PhoenixBox sends no headers then, so none are read or stripped. Lock-free: called
-     * for every proxied request.
-     */
+    /** A successful sync is active until release or lease expiry. */
     boolean isPaired() {
         return lastSync >= 0;
     }

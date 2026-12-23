@@ -38,12 +38,12 @@ import java.util.function.LongSupplier;
 final class WebSocketHighlighter implements ProxyWebSocketCreationHandler, AutoCloseable {
     private record Attribution(HighlightColor color, String name) {
         boolean isKnown() {
-            return color != null || name != null;
+            return name != null;
         }
 
         void annotate(Annotations annotations) {
             if (color != null) annotations.setHighlightColor(color);
-            if (name != null && !annotations.hasNotes()) annotations.setNotes(name);
+            if (!annotations.hasNotes()) annotations.setNotes(name);
         }
     }
 
@@ -139,7 +139,7 @@ final class WebSocketHighlighter implements ProxyWebSocketCreationHandler, AutoC
         }
     }
 
-    /** Called before legacy attribution headers are stripped. Null attribution also detects collisions. */
+    /** Record the listener at the opening handshake, including unattributed upgrades for collision detection. */
     synchronized void rememberUpgrade(InterceptedRequest request, HighlightColor color, String name) {
         if (closed) return;
         prune();

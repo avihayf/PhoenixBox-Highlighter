@@ -25,7 +25,7 @@ import static org.mockito.Mockito.*;
 
 class HighlighterShutdownTest {
     private static final Map<String, Object> BODY = Json.asObject(Json.parse(
-            "{\"protocol\":1,\"preset\":{\"host\":\"127.0.0.1\",\"port\":8080},"
+            "{\"protocol\":2,\"firefox\":\"4.0.0\",\"preset\":{\"host\":\"127.0.0.1\",\"port\":8080},"
                     + "\"containers\":[{\"id\":\"a\",\"name\":\"Admin\"}]}"));
 
     @Test
@@ -145,6 +145,10 @@ class HighlighterShutdownTest {
             var suite = api.burpSuite();
             var extension = api.extension();
             Map<String, String> preferences = new HashMap<>();
+            preferences.put("pairingToken", "old-manual-token");
+            preferences.put("pairedClients", """
+                    [{"id":"old-client","origin":"moz-extension://old","token":"old-approved-token"}]
+                    """);
             Map<String, String> project = new HashMap<>();
             when(preferenceStore.getString(anyString())).thenAnswer(call -> preferences.get(call.getArgument(0)));
             doAnswer(call -> { preferences.put(call.getArgument(0), call.getArgument(1)); return null; })
@@ -159,6 +163,10 @@ class HighlighterShutdownTest {
                     .when(extension).registerUnloadingHandler(any());
             highlighter.initialize(api);
             assertNotNull(handler.get(), "listener service initialized");
+            var pairing = (PairingService) field(handler.get(), "pairing");
+            assertFalse(pairing.isAuthorized("Bearer old-manual-token"));
+            assertFalse(pairing.isAuthorized("Bearer old-approved-token"));
+            assertTrue(pairing.isAuthorized("Bearer " + pairing.manualToken()));
             sync = (SyncService) field(handler.get(), "sync");
             timer = (ScheduledExecutorService) field(highlighter, "leaseTimer");
         }

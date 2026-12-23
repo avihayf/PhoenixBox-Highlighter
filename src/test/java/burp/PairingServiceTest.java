@@ -49,10 +49,40 @@ class PairingServiceTest {
     }
 
     @Test
+    void anExpiredPromptCannotIssueATokenOrDenyAFutureRequest() {
+        PairingService pairing = new PairingService(null, "manual", now::get);
+        pairing.request(CLIENT, "Firefox", ORIGIN);
+        var displayed = pairing.pending();
+        now.addAndGet(PairingService.PENDING_TIMEOUT_MS);
+        pairing.decide(displayed, true);
+        assertNull(pairing.current());
+        pairing.decide(displayed, false);
+        assertEquals(PairingService.Status.PENDING, pairing.request(CLIENT, "Firefox", ORIGIN).status());
+        pairing.decide(displayed, true);
+        assertNull(pairing.current());
+    }
+
+    @Test
+    void resetInvalidatesEvenAnIdenticalPendingRequest() {
+        PairingService pairing = new PairingService(null, "manual", now::get);
+        pairing.request(CLIENT, "Firefox", ORIGIN);
+        var displayed = pairing.pending();
+        assertEquals(PairingService.Status.BUSY, pairing.request(CLIENT, "Firefox", "moz-extension://other").status());
+        pairing.revokeAll("replacement");
+        assertNull(pairing.pending());
+        pairing.request(CLIENT, "Firefox", ORIGIN);
+        assertEquals(displayed, pairing.pending());
+        pairing.decide(displayed, true);
+        assertNull(pairing.current());
+        pairing.decide(pairing.pending(), true);
+        assertTrue(pairing.isAuthorized("Bearer " + pairing.current().token()));
+    }
+
+    @Test
     void forgetsADenialAfterAWhileSoConnectCanAskAgain() {
         PairingService pairing = new PairingService(null, "manual", now::get);
         pairing.request(CLIENT, "A", ORIGIN);
-        pairing.decide(CLIENT, false);
+        pairing.decide(pairing.pending(), false);
         assertEquals(PairingService.Status.DENIED, pairing.request(CLIENT, "A", ORIGIN).status());
 
         now.addAndGet(PairingService.DENIAL_MS + 1);
@@ -64,7 +94,7 @@ class PairingServiceTest {
         MemoryStore store = new MemoryStore();
         PairingService pairing = new PairingService(store, "manual", now::get);
         pairing.request(CLIENT, "Firefox", ORIGIN);
-        pairing.decide(CLIENT, true);
+        pairing.decide(pairing.pending(), true);
         String token = pairing.request(CLIENT, "Firefox", ORIGIN).token();
 
         PairingService restarted = new PairingService(store, "manual", now::get);
@@ -79,13 +109,13 @@ class PairingServiceTest {
     void approvingANewPhoenixBoxReplacesTheOldPairing() {
         PairingService pairing = new PairingService(null, "manual", now::get);
         pairing.request(CLIENT, "Old profile", ORIGIN);
-        pairing.decide(CLIENT, true);
+        pairing.decide(pairing.pending(), true);
         String oldToken = pairing.request(CLIENT, "Old profile", ORIGIN).token();
 
         String other = "new-profile-abcdefghijkl";
         String otherOrigin = "moz-extension://99999999-0000-4000-8000-000000000009";
         pairing.request(other, "New profile", otherOrigin);
-        pairing.decide(other, true);
+        pairing.decide(pairing.pending(), true);
 
         assertEquals(1, pairing.clients().size());
         assertEquals("New profile", pairing.current().label());
@@ -111,7 +141,7 @@ class PairingServiceTest {
     @Test
     void ignoresAnAnswerAboutARequestThatIsNoLongerWaiting() {
         PairingService pairing = new PairingService(null, "manual", now::get);
-        pairing.decide(CLIENT, true);
+        pairing.decide(pairing.pending(), true);
 
         assertTrue(pairing.clients().isEmpty());
     }

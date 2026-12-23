@@ -50,7 +50,8 @@ class ControlServerTest {
         return new ControlServer.Request(method, path, map, body);
     }
 
-    private static final String SYNC_BODY = "{\"protocol\":1,\"preset\":{\"host\":\"127.0.0.1\",\"port\":8080},"
+    private static final String PAIR_BODY = "{\"protocol\":2,\"firefox\":\"4.0.0\",\"client\":\"" + CLIENT + "\"}";
+    private static final String SYNC_BODY = "{\"protocol\":2,\"firefox\":\"4.0.0\",\"preset\":{\"host\":\"127.0.0.1\",\"port\":8080},"
             + "\"containers\":[{\"id\":\"a\",\"name\":\"A\",\"color\":\"red\"}]}";
 
     @Test
@@ -59,7 +60,7 @@ class ControlServerTest {
                 "authorization", "Bearer " + TOKEN, "origin", "moz-extension://1234"));
 
         assertEquals(200, response.status());
-        assertTrue(response.body().contains("\"protocol\":1"), response.body());
+        assertTrue(response.body().contains("\"protocol\":2"), response.body());
     }
 
     @Test
@@ -69,6 +70,26 @@ class ControlServerTest {
 
         assertEquals(200, response.status());
         assertTrue(response.body().contains("127.0.0.1:18080"), response.body());
+    }
+
+    @Test
+    void resetBetweenAuthorizationAndDispatchCannotRestoreListeners() {
+        Map<String, String> headers = new HashMap<>() {
+            @Override
+            public String getOrDefault(Object key, String fallback) {
+                if ("content-type".equals(key)) {
+                    pairing.revokeAll("replacement");
+                    sync.releaseNow();
+                }
+                return super.getOrDefault(key, fallback);
+            }
+        };
+        headers.put("authorization", "Bearer " + TOKEN);
+        headers.put("content-type", "application/json");
+        var response = handler.handle(new ControlServer.Request("POST", "/v1/sync", headers, SYNC_BODY));
+        assertEquals(400, response.status());
+        assertEquals(0, sync.listenerCount());
+        assertEquals(401, syncRequest(SYNC_BODY).status());
     }
 
     @Test
@@ -128,23 +149,52 @@ class ControlServerTest {
     }
 
     @Test
+    void rejectsOldClientsBeforePromptingOrChangingListeners() {
+        for (String fields : List.of("", "\"protocol\":1,", "\"protocol\":2,",
+                "\"protocol\":1,\"firefox\":\"4.0.0\",", "\"protocol\":2,\"firefox\":\"3.99.9\",",
+                "\"protocol\":2,\"firefox\":\"4.invalid\",", "\"protocol\":2.1,\"firefox\":\"4.0.0\",")) {
+            assertEquals(400, pair("{" + fields + "\"client\":\"" + CLIENT + "\"}", EXTENSION).status());
+            String syncBody = "{" + fields + SYNC_BODY.substring(SYNC_BODY.indexOf("\"preset\""));
+            assertEquals(400, syncRequest(syncBody).status());
+        }
+        assertNull(pairing.pending());
+        assertEquals(0, sync.listenerCount());
+        assertEquals(200, syncRequest(SYNC_BODY.replace("4.0.0", "5.1.0")).status());
+        assertEquals(1, sync.listenerCount());
+        assertEquals(400, syncRequest("{\"protocol\":1,\"release\":true}").status());
+        assertEquals(400, syncRequest("{\"protocol\":2,\"firefox\":\"3.1.1\",\"release\":true}").status());
+        assertEquals(1, sync.listenerCount());
+        assertEquals(200, syncRequest("{\"protocol\":2,\"firefox\":\"4.0.0\",\"release\":true}").status());
+        assertEquals(0, sync.listenerCount());
+    }
+
+    private ControlServer.Response syncRequest(String body) {
+        return handler.handle(request("POST", "/v1/sync", body, "authorization", "Bearer " + TOKEN,
+                "content-type", "application/json", "origin", EXTENSION));
+    }
+
+    @Test
     void pairsOnlyAfterTheUserAllowsItInBurp() {
         List<PairingService.Pending> prompts = new java.util.ArrayList<>();
         pairing.setPrompt(prompts::add);
-        String body = "{\"client\":\"" + CLIENT + "\",\"label\":\"Firefox (PhoenixBox 3.1.0)\"}";
+        String body = "{\"protocol\":2,\"firefox\":\"4.0.0\",\"client\":\"" + CLIENT + "\",\"label\":\"Firefox (PhoenixBox 4.0.0)\"}";
 
         ControlServer.Response first = pair(body, EXTENSION);
         assertEquals(202, first.status());
+        assertEquals(2L, Json.asObject(Json.parse(first.body())).get("protocol"));
+        assertEquals(ContainerHighlighter.VERSION, Json.asObject(Json.parse(first.body())).get("jar"));
         assertEquals(1, prompts.size());
-        assertEquals("Firefox (PhoenixBox 3.1.0)", prompts.get(0).label());
+        assertEquals("Firefox (PhoenixBox 4.0.0)", prompts.get(0).label());
 
         // Asking again while waiting does not prompt again.
         assertEquals(202, pair(body, EXTENSION).status());
         assertEquals(1, prompts.size());
 
-        pairing.decide(CLIENT, true);
+        pairing.decide(pairing.pending(), true);
         ControlServer.Response approved = pair(body, EXTENSION);
         assertEquals(200, approved.status());
+        assertEquals(2L, Json.asObject(Json.parse(approved.body())).get("protocol"));
+        assertEquals(ContainerHighlighter.VERSION, Json.asObject(Json.parse(approved.body())).get("jar"));
         String token = (String) Json.asObject(Json.parse(approved.body())).get("token");
 
         // The issued token works for the authenticated routes.
@@ -155,25 +205,25 @@ class ControlServerTest {
 
     @Test
     void refusesADeniedClientAndAQueueJumper() {
-        pair("{\"client\":\"" + CLIENT + "\"}", EXTENSION);
-        assertEquals(429, pair("{\"client\":\"other-client-abcdefghij\"}", EXTENSION).status());
+        pair(PAIR_BODY, EXTENSION);
+        assertEquals(429, pair("{\"protocol\":2,\"firefox\":\"4.0.0\",\"client\":\"other-client-abcdefghij\"}", EXTENSION).status());
 
-        pairing.decide(CLIENT, false);
-        assertEquals(403, pair("{\"client\":\"" + CLIENT + "\"}", EXTENSION).status());
+        pairing.decide(pairing.pending(), false);
+        assertEquals(403, pair(PAIR_BODY, EXTENSION).status());
     }
 
     @Test
     void refusesPairingFromWebPagesAndBadBodies() {
-        assertEquals(403, pair("{\"client\":\"" + CLIENT + "\"}", "https://evil.example").status());
-        assertEquals(400, pair("{\"client\":\"short\"}", EXTENSION).status());
+        assertEquals(403, pair(PAIR_BODY, "https://evil.example").status());
+        assertEquals(400, pair("{\"protocol\":2,\"firefox\":\"4.0.0\",\"client\":\"short\"}", EXTENSION).status());
         assertEquals(400, pair("not json", EXTENSION).status());
     }
 
     @Test
     void revokedTokensStopWorking() {
-        pair("{\"client\":\"" + CLIENT + "\"}", EXTENSION);
-        pairing.decide(CLIENT, true);
-        String token = (String) Json.asObject(Json.parse(pair("{\"client\":\"" + CLIENT + "\"}", EXTENSION).body())).get("token");
+        pair(PAIR_BODY, EXTENSION);
+        pairing.decide(pairing.pending(), true);
+        String token = (String) Json.asObject(Json.parse(pair(PAIR_BODY, EXTENSION).body())).get("token");
 
         pairing.revoke(CLIENT);
         assertEquals(401, handler.handle(request("GET", "/v1/status", "", "authorization", "Bearer " + token)).status());
@@ -211,8 +261,8 @@ class ControlServerTest {
 
     @Test
     void pairingStringCarriesHostPortAndToken() {
-        assertEquals("phx1:127.0.0.1:8079:abc", Pairing.pairingString("127.0.0.1", 8079, "abc"));
-        assertEquals("phx1:[::1]:8079:abc", Pairing.pairingString("::1", 8079, "abc"));
+        assertEquals("phx2:127.0.0.1:8079:abc", Pairing.pairingString("127.0.0.1", 8079, "abc"));
+        assertEquals("phx2:[::1]:8079:abc", Pairing.pairingString("::1", 8079, "abc"));
         assertTrue(Pairing.newToken().matches("[A-Za-z0-9_-]{43}"));
     }
 
@@ -227,6 +277,10 @@ class ControlServerTest {
         assertEquals("127.0.0.1", Pairing.bindHost(ListenerConfig.parse(ListenerConfigTest.export())));
         assertEquals("::1", Pairing.bindHost(ListenerConfig.parse(
                 ListenerConfigTest.export(ListenerConfigTest.specific("::1", 8080)))));
+        assertEquals("::1", Pairing.bindHost(ListenerConfig.parse(
+                ListenerConfigTest.export(ListenerConfigTest.specific("0:0:0:0:0:0:0:1", 8080)))));
+        assertEquals("127.0.0.2", Pairing.bindHost(ListenerConfig.parse(
+                ListenerConfigTest.export(ListenerConfigTest.specific("127.0.0.2", 8080)))));
     }
 
     @Test
@@ -318,10 +372,9 @@ class ControlServerTest {
         int port = freePort();
         try {
             server.start(host, port, port);
-            String body = "{\"client\":\"" + CLIENT + "\"}";
-            assertTrue(wireRequest(port, "/v1/pair", body, "").startsWith("HTTP/1.1 202"));
-            pairing.decide(CLIENT, true);
-            String approved = wireRequest(port, "/v1/pair", body, "");
+            assertTrue(wireRequest(port, "/v1/pair", PAIR_BODY, "").startsWith("HTTP/1.1 202"));
+            pairing.decide(pairing.pending(), true);
+            String approved = wireRequest(port, "/v1/pair", PAIR_BODY, "");
             assertTrue(approved.startsWith("HTTP/1.1 200"), approved);
             String token = (String) Json.asObject(Json.parse(
                     approved.substring(approved.indexOf("\r\n\r\n") + 4))).get("token");
@@ -371,7 +424,7 @@ class ControlServerTest {
                 String result = post(port, "/v1/sync", SYNC_BODY, host + auth);
                 assertTrue(result.startsWith("HTTP/1.1 403"), result);
             }
-            String pair = post(port, "/v1/pair", "{\"client\":\"" + CLIENT + "\"}",
+            String pair = post(port, "/v1/pair", PAIR_BODY,
                     foreign + "Origin: " + EXTENSION + "\r\n");
             assertTrue(pair.startsWith("HTTP/1.1 403"), pair);
             assertNull(pairing.pending());

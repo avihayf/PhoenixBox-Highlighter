@@ -1,9 +1,13 @@
 # Changelog
 
-## 2.1.1 (unreleased)
+## 3.0.0 (unreleased)
 
+- Require PhoenixBox 4.0.0 or later in Firefox. Pair again after upgrading both extensions. Protocol 2 uses fresh credentials and `phx2:` manual codes.
+- Attribute HTTP and WebSocket traffic exclusively through assigned proxy listeners. Remove header-based highlighting and stripping. Upgrade Firefox first because older clients can still send those headers.
 - Rename the Burp extension to PhoenixBox – Firefox Container Proxy Integration. The Firefox Highlighter tile and JAR filenames retain their existing names.
 - Check the loopback host and bound port before processing control requests. Reject duplicate Host, Origin, Authorization, Content-Type and Content-Length headers.
+- Use a loopback IP literal in manual pairing codes. Allow resetting the code even without an automatically paired client.
+- Bind Allow and Deny to the displayed request. Ignore expired or replaced prompts and prevent stale syncs from restoring released listeners.
 - Allow unpairing and lease expiry during listener readiness checks. Discard stale results when listeners have been released.
 
 ## 2.1.0 — 2026-11-07

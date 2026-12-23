@@ -4,9 +4,6 @@ import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.HighlightColor;
 import burp.api.montoya.extension.Extension;
-import burp.api.montoya.http.Http;
-import burp.api.montoya.http.handler.HttpRequestToBeSent;
-import burp.api.montoya.http.handler.RequestToBeSentAction;
 import burp.api.montoya.http.message.HttpHeader;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
@@ -42,138 +39,24 @@ import static org.mockito.Mockito.*;
 
 class ContainerHighlighterTest {
 
-    /** The canonical casing PhoenixBox sends, which is not the lower-case form we match against. */
     private static final String COLOR_HEADER = "X-MAC-Container-Color";
     private static final String NAME_HEADER = "X-MAC-Container-Name";
 
-    // ---- Legacy mode: not paired, so PhoenixBox marks requests with the colour header -----------
-
     @Test
-    void legacyColoursFromTheHeaderStripsItAndWritesNoNote() {
-        ContainerHighlighter highlighter = new ContainerHighlighter(false);
-
-        Annotations annotations = selfAnnotations();
-        InterceptedRequest request = mock(InterceptedRequest.class);
-        HttpRequest clean = mock(HttpRequest.class);
-        stubHeaders(request, " Blue ", null);
-        when(request.annotations()).thenReturn(annotations);
-        when(request.withRemovedHeader(COLOR_HEADER)).thenReturn(clean);
-
-        try (MockedStatic<ProxyRequestReceivedAction> actions = mockStatic(ProxyRequestReceivedAction.class)) {
-            ProxyRequestReceivedAction action = mock(ProxyRequestReceivedAction.class);
-            actions.when(() -> ProxyRequestReceivedAction.continueWith(clean, annotations)).thenReturn(action);
-
-            assertSame(action, highlighter.handleRequestReceived(request));
-        }
-
-        verify(annotations).withHighlightColor(HighlightColor.BLUE);
-        verify(annotations, never()).withNotes(anyString());
-    }
-
-    @Test
-    void legacyAlsoStripsANameHeaderAnythingElseSent() {
-        ContainerHighlighter highlighter = new ContainerHighlighter(false);
-
-        Annotations annotations = selfAnnotations();
-        InterceptedRequest request = mock(InterceptedRequest.class);
-        HttpRequest withoutColor = mock(HttpRequest.class);
-        HttpRequest clean = mock(HttpRequest.class);
-        stubHeaders(request, "red", "Attacker");
-        when(request.annotations()).thenReturn(annotations);
-        when(request.withRemovedHeader(COLOR_HEADER)).thenReturn(withoutColor);
-        when(withoutColor.withRemovedHeader(NAME_HEADER)).thenReturn(clean);
-
-        try (MockedStatic<ProxyRequestReceivedAction> actions = mockStatic(ProxyRequestReceivedAction.class)) {
+    void ignoresOldHeadersAndPreservesTheOriginalRequestWithoutAListener() {
+        var highlighter = new ContainerHighlighter(false);
+        var request = mock(InterceptedRequest.class);
+        var headers = List.of(header(COLOR_HEADER, "red"), header(NAME_HEADER, "Admin"));
+        when(request.headers()).thenReturn(headers);
+        try (var received = mockStatic(ProxyRequestReceivedAction.class);
+             var sent = mockStatic(ProxyRequestToBeSentAction.class)) {
             highlighter.handleRequestReceived(request);
-            actions.verify(() -> ProxyRequestReceivedAction.continueWith(clean, annotations));
+            highlighter.handleRequestToBeSent(request);
+            received.verify(() -> ProxyRequestReceivedAction.continueWith(request));
+            sent.verify(() -> ProxyRequestToBeSentAction.continueWith(request));
         }
-        verify(annotations, never()).withNotes(anyString());
-    }
-
-    @Test
-    void legacyLeavesRequestsWithoutTheHeaderAlone() {
-        ContainerHighlighter highlighter = new ContainerHighlighter(false);
-
-        InterceptedRequest request = mock(InterceptedRequest.class);
-        HttpHeader host = header("Host", "example.com");
-        when(request.headers()).thenReturn(List.of(host));
-
-        try (MockedStatic<ProxyRequestReceivedAction> actions = mockStatic(ProxyRequestReceivedAction.class)) {
-            highlighter.handleRequestReceived(request);
-            actions.verify(() -> ProxyRequestReceivedAction.continueWith(request));
-        }
+        verify(request, never()).annotations();
         verify(request, never()).withRemovedHeader(anyString());
-    }
-
-    @Test
-    void legacyStripsAnUnrecognisedColourButDoesNotHighlightIt() {
-        ContainerHighlighter highlighter = new ContainerHighlighter(false);
-
-        Annotations annotations = selfAnnotations();
-        InterceptedRequest request = mock(InterceptedRequest.class);
-        HttpRequest clean = mock(HttpRequest.class);
-        stubHeaders(request, "chartreuse", null);
-        when(request.annotations()).thenReturn(annotations);
-        when(request.withRemovedHeader(COLOR_HEADER)).thenReturn(clean);
-
-        try (MockedStatic<ProxyRequestReceivedAction> actions = mockStatic(ProxyRequestReceivedAction.class)) {
-            highlighter.handleRequestReceived(request);
-            actions.verify(() -> ProxyRequestReceivedAction.continueWith(clean, annotations));
-        }
-        verify(annotations, never()).withHighlightColor(any());
-    }
-
-    @Test
-    void legacyStripsAtTheSendStageAndForEveryTool() {
-        ContainerHighlighter highlighter = new ContainerHighlighter(false);
-
-        Annotations annotations = selfAnnotations();
-        InterceptedRequest proxied = mock(InterceptedRequest.class);
-        HttpRequest cleanProxied = mock(HttpRequest.class);
-        stubHeaders(proxied, "red", null);
-        when(proxied.annotations()).thenReturn(annotations);
-        when(proxied.withRemovedHeader(COLOR_HEADER)).thenReturn(cleanProxied);
-
-        HttpRequestToBeSent tool = mock(HttpRequestToBeSent.class);
-        HttpRequest cleanTool = mock(HttpRequest.class);
-        stubHeaders(tool, "red", null);
-        when(tool.withRemovedHeader(COLOR_HEADER)).thenReturn(cleanTool);
-
-        try (MockedStatic<ProxyRequestToBeSentAction> proxyActions = mockStatic(ProxyRequestToBeSentAction.class);
-             MockedStatic<RequestToBeSentAction> toolActions = mockStatic(RequestToBeSentAction.class)) {
-            highlighter.handleRequestToBeSent(proxied);
-            highlighter.handleHttpRequestToBeSent(tool);
-            proxyActions.verify(() -> ProxyRequestToBeSentAction.continueWith(cleanProxied, annotations));
-            toolActions.verify(() -> RequestToBeSentAction.continueWith(cleanTool));
-        }
-    }
-
-    // ---- Paired mode: PhoenixBox sends no headers, so none are read or stripped ------------------
-
-    @Test
-    void pairedPassesRequestsThroughUntouched() {
-        ContainerHighlighter highlighter = new ContainerHighlighter(false);
-        highlighter.setPairedCheck(() -> true);
-
-        InterceptedRequest proxied = mock(InterceptedRequest.class);
-        HttpRequestToBeSent tool = mock(HttpRequestToBeSent.class);
-        stubHeaders(proxied, "red", null);
-        stubHeaders(tool, "red", null);
-
-        try (MockedStatic<ProxyRequestReceivedAction> received = mockStatic(ProxyRequestReceivedAction.class);
-             MockedStatic<ProxyRequestToBeSentAction> toBeSent = mockStatic(ProxyRequestToBeSentAction.class);
-             MockedStatic<RequestToBeSentAction> toolActions = mockStatic(RequestToBeSentAction.class)) {
-            highlighter.handleRequestReceived(proxied);
-            highlighter.handleRequestToBeSent(proxied);
-            highlighter.handleHttpRequestToBeSent(tool);
-
-            received.verify(() -> ProxyRequestReceivedAction.continueWith(proxied));
-            toBeSent.verify(() -> ProxyRequestToBeSentAction.continueWith(proxied));
-            toolActions.verify(() -> RequestToBeSentAction.continueWith(tool));
-        }
-        verify(proxied, never()).withRemovedHeader(anyString());
-        verify(proxied, never()).annotations();
-        verify(tool, never()).withRemovedHeader(anyString());
     }
 
     // ---- Traffic on a container's listener -------------------------------------------------------
@@ -181,7 +64,6 @@ class ContainerHighlighterTest {
     @Test
     void highlightsAndNamesTrafficFromAContainerListenerWithoutChangingIt() {
         ContainerHighlighter highlighter = listening("Work", "red");
-        highlighter.setPairedCheck(() -> true);
 
         Annotations annotations = selfAnnotations();
         InterceptedRequest request = mock(InterceptedRequest.class);
@@ -264,28 +146,21 @@ class ContainerHighlighterTest {
     }
 
     @Test
-    void reportsEachUnrecognizedColorValueOnlyOnceAndTruncatesIt() {
-        Logging logging = mock(Logging.class);
-        ContainerHighlighter highlighter = new ContainerHighlighter(false);
-        highlighter.initialize(apiWith(logging));
-
-        for (String value : new String[]{"chartreuse", "chartreuse", "x".repeat(10_000)}) {
-            InterceptedRequest request = mock(InterceptedRequest.class);
-            HttpRequest clean = mock(HttpRequest.class);
-            stubHeaders(request, value, null);
-            Annotations annotations = selfAnnotations();
-            when(request.annotations()).thenReturn(annotations);
-            when(request.withRemovedHeader(COLOR_HEADER)).thenReturn(clean);
-            try (MockedStatic<ProxyRequestReceivedAction> ignored = mockStatic(ProxyRequestReceivedAction.class)) {
-                highlighter.handleRequestReceived(request);
-            }
+    void listenerWinsWhenAnObsoleteHeaderClaimsAnotherColour() {
+        var highlighter = listening("Work", "red");
+        var request = mock(InterceptedRequest.class);
+        when(request.listenerInterface()).thenReturn("127.0.0.1:18080");
+        var notes = selfAnnotations();
+        when(request.annotations()).thenReturn(notes);
+        var headers = List.of(header(COLOR_HEADER, "blue"));
+        when(request.headers()).thenReturn(headers);
+        try (var actions = mockStatic(ProxyRequestReceivedAction.class)) {
+            highlighter.handleRequestReceived(request);
+            actions.verify(() -> ProxyRequestReceivedAction.continueWith(request, notes));
         }
-
-        ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
-        verify(logging, times(2)).logToError(messages.capture());
-        assertTrue(messages.getAllValues().get(0).contains("chartreuse"));
-        String truncated = messages.getAllValues().get(1);
-        assertTrue(truncated.length() < 300 && truncated.contains("xxx…"), truncated);
+        verify(notes).withHighlightColor(HighlightColor.RED);
+        verify(notes).withNotes("Work");
+        verify(notes, never()).withHighlightColor(HighlightColor.BLUE);
     }
 
     // ---- WebSocket integration ---------------------------------------------------------------------
@@ -293,7 +168,6 @@ class ContainerHighlighterTest {
     @Test
     void websocketMessagesKeepFullListenerAttributionAcrossRegistryChanges() {
         var highlighter = new ContainerHighlighter(false);
-        highlighter.setPairedCheck(() -> true);
         highlighter.registry().replace(Map.of(
                 ListenerAddress.parse("127.0.0.1:18080"), new ContainerRegistry.Container("one", "Work", "red"),
                 ListenerAddress.parse("127.0.0.2:18080"), new ContainerRegistry.Container("two", "Admin", "blue")), Map.of());
@@ -323,7 +197,7 @@ class ContainerHighlighterTest {
     }
 
     @Test
-    void websocketLegacyColorSurvivesHeaderStrippingAndHandshakeEdits() {
+    void websocketIgnoresObsoleteColourEvenAfterHandshakeEdits() {
         var highlighter = new ContainerHighlighter(false);
         var api = apiWith(mock(Logging.class));
         highlighter.initialize(api);
@@ -332,13 +206,9 @@ class ContainerHighlighterTest {
         var headers = new ArrayList<>(received.headers());
         headers.add(header(COLOR_HEADER, " Blue "));
         when(received.headers()).thenReturn(headers);
-        var receivedNotes = selfAnnotations();
-        when(received.annotations()).thenReturn(receivedNotes);
-        var clean = mock(HttpRequest.class);
-        when(received.withRemovedHeader(COLOR_HEADER)).thenReturn(clean);
         try (var actions = mockStatic(ProxyRequestReceivedAction.class)) {
             highlighter.handleRequestReceived(received);
-            actions.verify(() -> ProxyRequestReceivedAction.continueWith(clean, received.annotations()));
+            actions.verify(() -> ProxyRequestReceivedAction.continueWith(received));
         }
         var sent = WebSocketHighlighterTest.upgrade(101, "after", "/changed", true);
         try (var actions = mockStatic(ProxyRequestToBeSentAction.class)) {
@@ -347,14 +217,13 @@ class ContainerHighlighterTest {
         }
         var wire = new WebSocketHighlighterTest.Wire(sent);
         websocket.handleWebSocketCreation(wire.creation);
-        WebSocketHighlighterTest.assertLabel(wire, HighlightColor.BLUE, "");
+        assertNull(wire.handler.get());
         unload(api);
     }
 
     @Test
-    void websocketUnattributedTrafficCannotBorrowAPairedColorHeader() {
+    void websocketUnattributedTrafficIgnoresObsoleteColour() {
         var highlighter = new ContainerHighlighter(false);
-        highlighter.setPairedCheck(() -> true);
         var api = apiWith(mock(Logging.class));
         highlighter.initialize(api);
         var websocket = webSocketHandler(api);
@@ -374,7 +243,6 @@ class ContainerHighlighterTest {
     @Test
     void unloadStopsWebSocketHandlingAndRejectsLateHandshakes() {
         var highlighter = listening("Work", "red");
-        highlighter.setPairedCheck(() -> true);
         var api = apiWith(mock(Logging.class));
         highlighter.initialize(api);
         var websocket = webSocketHandler(api);
@@ -404,7 +272,6 @@ class ContainerHighlighterTest {
     @Test
     void unloadDoesNotWaitForBurpToDeregisterAWebSocketHandler() throws Exception {
         var highlighter = listening("Work", "red");
-        highlighter.setPairedCheck(() -> true);
         var api = apiWith(mock(Logging.class));
         highlighter.initialize(api);
         var websocket = webSocketHandler(api);
@@ -462,18 +329,6 @@ class ContainerHighlighterTest {
         return header;
     }
 
-    /** Stubs {@code headers()}, which is the only header source the extension reads. */
-    private static void stubHeaders(HttpRequest request, String colorValue, String nameValue) {
-        List<HttpHeader> headers = new ArrayList<>();
-        if (colorValue != null) {
-            headers.add(header(COLOR_HEADER, colorValue));
-        }
-        if (nameValue != null) {
-            headers.add(header(NAME_HEADER, nameValue));
-        }
-        when(request.headers()).thenReturn(headers);
-    }
-
     /** An {@link Annotations} mock that returns itself from every builder, so chaining is stable. */
     private static Annotations selfAnnotations() {
         Annotations annotations = mock(Annotations.class);
@@ -522,7 +377,6 @@ class ContainerHighlighterTest {
         when(api.logging()).thenReturn(logging);
         when(api.extension()).thenReturn(mock(Extension.class));
         when(api.proxy()).thenReturn(mock(Proxy.class));
-        when(api.http()).thenReturn(mock(Http.class));
         when(api.repeater()).thenReturn(repeater);
         when(api.userInterface()).thenReturn(mock(UserInterface.class));
         return api;
